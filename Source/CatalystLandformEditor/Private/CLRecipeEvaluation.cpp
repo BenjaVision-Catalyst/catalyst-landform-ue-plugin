@@ -14,7 +14,7 @@ double CLMeasureGroundArea(const FCLCompiledPlanetRecipe& Plan,const FCLCompileP
     for(int32 Start=0;Start<D.Num();Start+=512)
     {
         if(Control&&Control->Cancelled.load())return 0;
-        const int32 Count=FMath::Min(512,D.Num()-Start);TArray<double> H;Plan.SampleHeightsMeters(MakeArrayView(D.GetData()+Start,Count),H);
+        const int32 Count=FMath::Min(512,D.Num()-Start);TArray<double> H;Plan.SampleExteriorHeightsMeters(MakeArrayView(D.GetData()+Start,Count),H);
         for(int32 I=0;I<Count;++I)P[Start+I]=D[Start+I]*FMath::Max(0.,Plan.RadiusMeters+H[I]);
     }
     double Area=0;
@@ -44,7 +44,7 @@ void Measure(FCLRecipeEvaluationResult& R,const TSharedRef<FCLCompileProgress>& 
     if(P->SurfaceRange&&R.Recipe.SchemaVersion>=21)
     {
         TArray<FVector> D;for(int32 I=0;I<8192;++I){const double Z=1-2*(I+.5)/8192,A=(I+.719)*2.399963229728653;D.Add(FVector(FMath::Cos(A)*FMath::Sqrt(1-Z*Z),FMath::Sin(A)*FMath::Sqrt(1-Z*Z),Z));}
-        TArray<double> H;P->SampleHeightsMeters(D,H);const auto& Range=*P->SurfaceRange;for(auto& V:H)V=FMath::Clamp((V-Range.TargetMin)/(Range.TargetMax-Range.TargetMin),0.,1.);H.Sort();
+        TArray<double> H;P->SampleExteriorHeightsMeters(D,H);const auto& Range=*P->SurfaceRange;for(auto& V:H)V=FMath::Clamp((V-Range.TargetMin)/(Range.TargetMax-Range.TargetMin),0.,1.);H.Sort();
         const auto S=R.Recipe.ElevationDistribution;int32 Low=0,High=0;for(double V:H){Low+=V<=S.EndBandHeightPercent/100;High+=V>=1-S.EndBandHeightPercent/100;}
         R.Elevation.Add({0,0});for(int32 I=0;I<=128;++I){const int32 K=FMath::Min(H.Num()-1,I*(H.Num()-1)/128);R.Elevation.Add({H[K],double(K+1)/H.Num()});}R.Elevation.Add({1,1});
         R.ElevationReadout=FString::Printf(TEXT("Measured area · low %.1f%% · high %.1f%% · median %.0f%% height"),100.*Low/H.Num(),100.*High/H.Num(),100*H[H.Num()/2]);
@@ -102,7 +102,7 @@ void FCLRecipeEvaluation::Launch(TSharedPtr<FCLRecipeEvaluationResult> Surface)
                 FCLPlanetCompiler::CompleteCavesBackground(*Input.Prepared,*Surface->Plan,Control,R->Error):
                 FCLPlanetCompiler::CompleteBackground(*Input.Prepared,Control,R->Error,R->SurfaceOnly);
             else R->Error=TEXT("Native input preparation failed");
-            if(R->Plan&&!R->Plan->BaseVolume&&!R->SurfaceOnly&&!Control->Cancelled.load())Measure(*R,Control);
+            if(R->Plan&&!R->SurfaceOnly&&!Control->Cancelled.load())Measure(*R,Control);
             if(R->Plan&&!R->SurfaceOnly&&R->Plan->Watershed&&!Control->Cancelled.load())
             {Control->Stage=ECLCompileStage::Presentation;Control->Work=0;R->WatershedDebug=FCLWatershedPresentationGeometry::Build(*R->Plan,&Control.Get());}
             R->Seconds=FPlatformTime::Seconds()-Start;return R;

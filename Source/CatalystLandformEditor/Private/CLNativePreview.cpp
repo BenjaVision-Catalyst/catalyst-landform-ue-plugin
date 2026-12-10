@@ -155,7 +155,7 @@ bool FCLNativePreview::ApplyPending()
     if(!Pending||AwaitingPublication||Native->IsProcessingNewState())return false;
     Plan=MoveTemp(Pending);
     if(CaveInspection){}
-    else if(Plan->BaseVolume)Native->MegaMaterial=VolumePreviewMaterial();
+    else if(Plan->bBaseOnlyPreview)Native->MegaMaterial=VolumePreviewMaterial();
     else if(Plan->MeasuredTerrain&&Plan->MeasuredTerrain->GetMaterial())Native->MegaMaterial=Plan->MeasuredTerrain->GetMaterial();
     else if(auto* Material=GetDefault<UCLSurfaceSettings>()->PlanetMaterial.LoadSynchronous())Native->MegaMaterial=Material;
     Section=PendingSection;Width=PendingWidth;AppliedDraft=PendingDraft;PublishedHash=0;InspectionHash=0;
@@ -171,7 +171,7 @@ bool FCLNativePreview::ApplyPending()
     }
     // Scale the stamp through VPP's supported transform, never the voxel world
     // or the produced mesh. Native LOD sees the same geometry the viewport sees.
-    const bool bUnwrappedSection=Section&&!Plan->BaseVolume;
+    const bool bUnwrappedSection=Section&&!Plan->bBaseOnlyPreview;
     const FVector Scale=bUnwrappedSection?FVector(1000./Width,1000./Width,1000./Plan->RadiusMeters):FVector(1000./Plan->RadiusMeters);
     if(CaveInspection&&CaveDomain.IsValid())
     {
@@ -192,7 +192,7 @@ bool FCLNativePreview::ApplyPending()
     FCLPlanetStamp Source;Source.bUseRecipe=true;Source.CompiledRecipe=Plan;Source.Radius=Plan->RadiusMeters*100;
     check(Plan->SourceRecipe);Source.Recipe=*Plan->SourceRecipe;
     Source.bCaveInspectionPreview=CaveInspection;Source.CaveInspectionDomain=CaveDomain;
-    Source.Layer=CaveInspection?Native->LayerStack->VolumeLayers[0].Get():UVoxelVolumeLayer::Default();Source.Behavior=(CaveInspection||Plan->BaseVolume)?EVoxelStampBehavior::AffectShape:EVoxelStampBehavior::AffectAll;Source.Smoothness=0;
+    Source.Layer=CaveInspection?Native->LayerStack->VolumeLayers[0].Get():UVoxelVolumeLayer::Default();Source.Behavior=(CaveInspection||Plan->bBaseOnlyPreview)?EVoxelStampBehavior::AffectShape:EVoxelStampBehavior::AffectAll;Source.Smoothness=0;
 #if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8
     Source.BoundsExtensionMultiplier=.05;Source.MaximumBoundsExtension=TNumericLimits<float>::Max();
 #else
@@ -207,7 +207,7 @@ bool FCLNativePreview::ApplyPending()
 #if WITH_DEV_AUTOMATION_TESTS
     if(!MaterialCoordinatesEnabled)Coordinates.High.A=0;
 #endif
-    if (!Plan->BaseVolume) for(const auto& Item:TArray<TPair<FString,FLinearColor>>{{TEXT("MD_PreviewMappingHigh"),Coordinates.High},{TEXT("MD_PreviewMappingLow"),Coordinates.Low}})
+    if (!Plan->bBaseOnlyPreview) for(const auto& Item:TArray<TPair<FString,FLinearColor>>{{TEXT("MD_PreviewMappingHigh"),Coordinates.High},{TEXT("MD_PreviewMappingLow"),Coordinates.Low}})
     {
         auto* Metadata=LoadObject<UVoxelLinearColorMetadata>(nullptr,*(TEXT("/CatalystLandform/Surfaces/")+Item.Key+TEXT(".")+Item.Key));
         if(!Metadata){Failure=TEXT("Missing native preview coordinate metadata: ")+Item.Key;return false;}
@@ -256,7 +256,7 @@ FBox FCLNativePreview::DisplayBounds()const
 {
     const auto Input=Pending?Pending:Plan;if(!Input)return FBox(ForceInit);
     const bool Flat=Pending?PendingSection:Section;const double Area=Pending?PendingWidth:Width;
-    const FVector Scale=Flat&&!Input->BaseVolume?FVector(1000./Area,1000./Area,1000./Input->RadiusMeters):FVector(1000./Input->RadiusMeters);
+    const FVector Scale=Flat&&!Input->bBaseOnlyPreview?FVector(1000./Area,1000./Area,1000./Input->RadiusMeters):FVector(1000./Input->RadiusMeters);
     if(Flat){FVoxelCubeShape Box;Box.Size=FVector(Area*100,Area*100,Input->RadiusMeters*100);return FBox(Box.GetLocalBounds().Min,Box.GetLocalBounds().Max).ShiftBy(FVector(0,0,Input->RadiusMeters*50)).TransformBy(FTransform(FQuat::Identity,FVector::ZeroVector,Scale));}
     FVoxelSphereShape Sphere;Sphere.Radius=Input->RadiusMeters*100;return FBox(Sphere.GetLocalBounds().Min,Sphere.GetLocalBounds().Max).TransformBy(FTransform(FQuat::Identity,FVector::ZeroVector,Scale));
 }
@@ -310,7 +310,7 @@ const FCLNativePreview::FBuffers& FCLNativePreview::Published()const
         {
             const FVector Display=C->GetComponentTransform().TransformPosition(FVector(V));
             const FVector Source=SourceToDisplay.InverseTransform(Display)*.01;
-            Next.SourceCellMeters.Add(float(double(Native->VoxelSize)*(1<<M.ChunkLOD)/100./Stamp->GetComponentScale().GetAbsMax()));Next.Vertices.Add(Display);Next.SourcePoints.Add((Section&&!Plan->BaseVolume?FCLPlanetStampRuntime::SectionToBodyMeters(Source,FCLSectionGeometry::ReferenceSurfaceRadius(*Plan)):Source)*100);
+            Next.SourceCellMeters.Add(float(double(Native->VoxelSize)*(1<<M.ChunkLOD)/100./Stamp->GetComponentScale().GetAbsMax()));Next.Vertices.Add(Display);Next.SourcePoints.Add((Section&&!Plan->bBaseOnlyPreview?FCLPlanetStampRuntime::SectionToBodyMeters(Source,FCLSectionGeometry::ReferenceSurfaceRadius(*Plan)):Source)*100);
         }
         for(int32 I:M.Indices)Next.Triangles.Add(Offset+I);
     }
@@ -348,7 +348,7 @@ bool FCLNativePreview::Pick(const FVector& Start,const FVector& Direction,FVecto
     FHitResult Hit;FCollisionQueryParams Params(SCENE_QUERY_STAT(CLNativePreviewPick),true);
     if(!Native->GetWorld()->LineTraceSingleByChannel(Hit,Start,Start+Direction.GetSafeNormal()*10000000,ECC_Visibility,Params)||Hit.GetActor()!=Native.Get())return false;
     const FVector Source=StampToDisplay().InverseTransform(Hit.ImpactPoint)*.01;
-    BodyMeters=Section&&!Plan->BaseVolume?FCLPlanetStampRuntime::SectionToBodyMeters(Source,FCLSectionGeometry::ReferenceSurfaceRadius(*Plan)):Source;return true;
+    BodyMeters=Section&&!Plan->bBaseOnlyPreview?FCLPlanetStampRuntime::SectionToBodyMeters(Source,FCLSectionGeometry::ReferenceSurfaceRadius(*Plan)):Source;return true;
 }
 bool FCLNativePreview::PickGlobe(const FVector& A,const FVector& B,FVector& P)const{return !Section&&Pick(A,B,P);}
 bool FCLNativePreview::PickSection(const FVector& A,const FVector& B,FVector& P)const{return Section&&Pick(A,B,P);}

@@ -201,8 +201,8 @@ USTRUCT(BlueprintType)
 struct CATALYSTLANDFORM_API FCLPlanetRecipe
 {
     GENERATED_BODY()
-    static constexpr int32 BaseVolumeSchema = 24;
-    bool UsesBaseVolume() const { return SchemaVersion == BaseVolumeSchema; }
+    static constexpr int32 LegacyVolumeSchema = 24;
+    void MigrateLegacyBaseVolume();
     UPROPERTY(EditAnywhere, BlueprintReadWrite) int32 SchemaVersion = 11;
     UPROPERTY(EditAnywhere, BlueprintReadWrite) int32 AlgorithmVersion = 2;
     UPROPERTY(EditAnywhere, BlueprintReadWrite) FString Name = TEXT("Rolling plains");
@@ -246,6 +246,8 @@ struct CATALYSTLANDFORM_API FCLPlanetRecipe
     UPROPERTY(EditAnywhere,BlueprintReadWrite) FCLSurfaceDistributionSettings ElevationDistribution;
     /** Schema 18: body-space solid edits after base terrain height fitting. */
     UPROPERTY(EditAnywhere,BlueprintReadWrite) FCLVolumeSettings Volumes;
+    /** Older authored terrain keeps its original base until volume is enabled. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Volume") bool bUseBaseVolume = false;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Volume") FCLBaseVolumeSettings BaseVolume;
 };
 
@@ -322,6 +324,10 @@ struct CATALYSTLANDFORM_API FCLCompiledPlanetRecipe
     TSharedPtr<const FCLCompiledMaterialLayers> MaterialLayers;
     TSharedPtr<const FCLCompiledVolumes> Volumes;
     TSharedPtr<const FCLCompiledBaseVolume> BaseVolume;
+    bool bBaseOnlyPreview = false;
+    double SampleVolumeField(const FVector& Position, double LayerHeight) const;
+    void ResolveExteriorHeights(TConstArrayView<FVector> Directions, TArrayView<double> Heights) const;
+    void SampleExteriorHeightsMeters(TConstArrayView<FVector> Directions, TArray<double>& Heights) const;
     /** Accepted input values for native stamp hashing and authoring activation. */
     TSharedPtr<const FCLPlanetRecipe> SourceRecipe;
     TSharedPtr<const FCLNativeFigureKernel> NativeFigure;
@@ -365,7 +371,7 @@ public:
     static TSharedPtr<const FCLCompiledPlanetRecipe> CompileUnmapped(const FCLPlanetRecipe& Recipe,FString& Error,UCLStampLibraryAsset* StampLibrary,const FBox2D* LocalRegion,int32 SurfacePatch,UCLSurfaceLibraryAsset* SurfaceLibraryOverride=nullptr);
     static FCLPlanetRecipe RollingPlains();
     static FCLPlanetRecipe BasePlanet();
-    static FCLPlanetRecipe VolumePlanet();
+    static TSharedPtr<const FCLCompiledPlanetRecipe> CompileBasePreview(FCLPlanetRecipe Recipe, FString& Error);
     static FCLPlanetRecipe TectonicBase();
     static FCLPlanetRecipe ContinentalBase();
     /** Validate operation syntax without requiring a planet's guide values. */

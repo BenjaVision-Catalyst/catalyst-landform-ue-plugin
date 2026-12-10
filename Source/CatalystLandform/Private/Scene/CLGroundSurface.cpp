@@ -45,13 +45,13 @@ bool FCLGroundSurfaceSampler::Sample(TConstArrayView<FVector> Input,TArray<FCLGr
         const FVector N=V.GetSafeNormal(),T=FVector::CrossProduct(N,FMath::Abs(N.Z)<.9?FVector::ZAxisVector:FVector::XAxisVector).GetSafeNormal(),B=FVector::CrossProduct(N,T);
         D.Add(N);HeightDirections.Add(N);HeightDirections.Add((N+T*.001).GetSafeNormal());HeightDirections.Add((N+B*.001).GetSafeNormal());
     }
-    TArray<double> H;Plan->SampleHeightsMeters(HeightDirections,H);Out.SetNum(Input.Num());
+    TArray<double> H;Plan->SampleExteriorHeightsMeters(HeightDirections,H);Out.SetNum(Input.Num());
     struct FRay {int32 Index;double Air,Solid=0,Start;int32 SolidRun=0;bool bBracket=false,bDone=false;};TArray<FRay> Rays;
     for(int32 I=0;I<D.Num();++I)
     {
         const int32 K=I*3;const double R=Plan->RadiusMeters+H[K];const FVector P=D[I]*R,A=HeightDirections[K+1]*(Plan->RadiusMeters+H[K+1]),B=HeightDirections[K+2]*(Plan->RadiusMeters+H[K+2]);
         auto& O=Out[I];O.PositionMeters=P;O.Normal=FVector::CrossProduct(A-P,B-P).GetSafeNormal();O.bSupported=R>0;
-        bool Affected=CutBounds.ContainsByPredicate([&](const FBox& Bounds){return Bounds.IsInsideOrOn(P);});double Start=R+.25;
+        bool Affected=Plan->BaseVolume||CutBounds.ContainsByPredicate([&](const FBox& Bounds){return Bounds.IsInsideOrOn(P);});double Start=R+.25;
         for(const auto& Bounds:AddBounds){double Exit;if(RayBox(D[I],Bounds,Exit)&&Exit>R-.5){Affected=true;Start=FMath::Max(Start,Exit+.25);}}
         if(Affected){O.bSupported=false;Rays.Add({I,Start,0,Start,0});}
     }

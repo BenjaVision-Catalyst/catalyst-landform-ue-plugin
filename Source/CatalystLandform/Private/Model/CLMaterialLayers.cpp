@@ -93,16 +93,18 @@ bool FCLCompiledMaterialLayers::Compile(const FCLPlanetRecipe& Recipe,const FCLC
 void FCLCompiledMaterialLayers::Apply(const FCLCompiledPlanetRecipe& Plan,TConstArrayView<FVector3d> Positions,TArrayView<FCLMaterialSample> Samples)const
 {
     check(Positions.Num()==Samples.Num());if(Layers.IsEmpty())return;
+    const double ReferenceRadius=Plan.RadiusMeters+Plan.BaseHeightMeters;
+    const double BaseRelief=Plan.BaseVolume?Plan.BaseVolume->OuterSolidRadius()-ReferenceRadius:0.;
     TArray<FVector> Directions;TArray<int32> Indices;
     for(int32 I=0;I<Positions.Num();++I)
     {
         const auto& P=Positions[I];const double Radius=P.Length();
-        if(P.ContainsNaN()||!FMath::IsFinite(Radius)||Radius<1.e-6||Radius<Plan.RadiusMeters+Plan.MinimumHeightMeters-MaximumDepthMeters||Radius>Plan.RadiusMeters)continue;
+        if(P.ContainsNaN()||!FMath::IsFinite(Radius)||Radius<1.e-6||Radius<Plan.RadiusMeters+Plan.MinimumHeightMeters-BaseRelief-MaximumDepthMeters||Radius>Plan.RadiusMeters)continue;
         Directions.Add(P/Radius);Indices.Add(I);
     }
     if(Directions.IsEmpty())return;
-    TArray<double> Heights;Plan.SampleHeightsMeters(Directions,Heights);
-    TArray<double> Palette;const double ReferenceRadius=Plan.RadiusMeters+Plan.BaseHeightMeters;
+    TArray<double> Heights;Plan.SampleExteriorHeightsMeters(Directions,Heights);
+    TArray<double> Palette;
     for(int32 J=0;J<Indices.Num();++J)
     {
         const int32 I=Indices[J];const FVector D=Directions[J];const double Depth=Plan.RadiusMeters+Heights[J]-Positions[I].Length();
@@ -125,7 +127,7 @@ void FCLCompiledMaterialLayers::Apply(const FCLCompiledPlanetRecipe& Plan,TConst
             {
                 if(!Slope.IsSet())
                 {
-                    TArray<FVector> Probe;CLSurfaceProbe(D,Probe);TArray<double> H;Plan.SampleHeightsMeters(Probe,H);
+                    TArray<FVector> Probe;CLSurfaceProbe(D,Probe);TArray<double> H;Plan.SampleExteriorHeightsMeters(Probe,H);
                     const FVector N=CLSurfaceNormal(Probe,H,Plan.RadiusMeters,0);
                     Slope=FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(N,D),0.,1.)));
                 }

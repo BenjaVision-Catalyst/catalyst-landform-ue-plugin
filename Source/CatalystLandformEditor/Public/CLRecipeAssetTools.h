@@ -10,7 +10,6 @@ class CATALYSTLANDFORMEDITOR_API UCLPlanetRecipeFactory : public UFactory
     GENERATED_BODY()
 public:
     UCLPlanetRecipeFactory();
-    bool bCreateBaseVolume = false;
     virtual UObject* FactoryCreateNew(UClass* Class, UObject* Parent, FName Name, EObjectFlags Flags,
         UObject* Context, FFeedbackContext* Warn) override;
 };

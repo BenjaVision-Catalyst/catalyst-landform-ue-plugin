@@ -102,5 +102,6 @@ struct CATALYSTLANDFORM_API FCLPlanetStampRuntime : public FVoxelVolumeStampRunt
     FVoxelSurfaceTypeBlendBuffer SampleSurfaceTypes(const FVoxelQuery& Query,const FVoxelDoubleVectorBuffer& Positions) const;
     void ApplySources(const FVoxelQuery& Query, const FVoxelDoubleVectorBuffer& Directions, FVoxelFloatBuffer& Heights) const;
     FVoxelFloatBuffer SampleHeights(const FVoxelQuery& Query, const FVoxelDoubleVectorBuffer& Directions) const;
+    FVoxelFloatBuffer SampleExteriorHeights(const FVoxelQuery& Query, const FVoxelDoubleVectorBuffer& Directions) const;
     FVoxelFloatBuffer SampleDistances(const FVoxelQuery& Query, const FVoxelDoubleVectorBuffer& Positions) const;
 };

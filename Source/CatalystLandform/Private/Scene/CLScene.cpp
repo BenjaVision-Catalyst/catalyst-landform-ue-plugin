@@ -44,7 +44,7 @@ bool FCLScene::IsHeightOnly() const { return !RadialPlan->BaseVolume&&!RadialPla
 
 FBox3d FCLScene::SolidBoundsMeters() const
 {
-    const double Extent = RadialPlan->BaseVolume ? RadialPlan->BaseVolume->OuterSolidRadius() : OuterRadiusMeters();
+    const double Extent = RadialPlan->bBaseOnlyPreview ? RadialPlan->BaseVolume->OuterSolidRadius() : OuterRadiusMeters();
     return FBox3d(FVector3d(-Extent), FVector3d(Extent));
 }
 
@@ -53,19 +53,6 @@ bool FCLScene::SampleShape(const FCLSceneQuery& Query, TArray<FCLSceneShapeSampl
     Out.Reset();
     if (!ValidateQuery(Query, Error)) return false;
     Out.SetNum(Query.PositionsMeters.Num());
-    if (RadialPlan->BaseVolume)
-    {
-        for (int32 Index = 0; Index < Out.Num(); ++Index)
-        {
-            const FVector3d& Position = Query.PositionsMeters[Index];
-            if (IsFinitePosition(Position))
-            {
-                Out[Index].FieldMeters = RadialPlan->BaseVolume->Sample(Position);
-                Out[Index].State = ECLSceneSampleState::Known;
-            }
-        }
-        return true;
-    }
     for (int32 Start = 0; Start < Out.Num(); Start += SampleBatchSize)
     {
         const int32 Count = FMath::Min(SampleBatchSize, Out.Num() - Start);
@@ -80,14 +67,17 @@ bool FCLScene::SampleShape(const FCLSceneQuery& Query, TArray<FCLSceneShapeSampl
         TArray<double> Fields;
         if(RadialPlan->Caves&&RadialPlan->Caves->Spatial)
         {RadialPlan->Caves->Spatial->SamplePlanet(*RadialPlan,Positions,Fields);Heights.Init(0,Count);}
-        else {RadialPlan->SampleHeightsMeters(Positions, Heights);RadialPlan->SampleRadialFields(Positions,Heights,Fields);}
+        else
+        {
+            if (RadialPlan->bBaseOnlyPreview) Heights.Init(RadialPlan->BaseHeightMeters, Count);
+            else RadialPlan->SampleHeightsMeters(Positions, Heights);
+            RadialPlan->SampleRadialFields(Positions, Heights, Fields);
+        }
         for (int32 I = 0; I < Count; ++I)
         {
             const FVector3d& P = Query.PositionsMeters[Start + I];
             auto& Sample = Out[Start + I];
             if (!IsFinitePosition(P) || !FMath::IsFinite(Heights[I])) continue;
-            // VPP subtracts the effective double radius before float output.
-            // This radial-height field does not claim a Euclidean SDF metric.
             Sample.FieldMeters = Fields[I];
             Sample.State = ECLSceneSampleState::Known;
         }
@@ -113,7 +103,7 @@ bool FCLScene::SampleCaveVoid(const FCLSceneQuery& Query,TArray<FCLSceneShapeSam
         if(AirCutters)AirCutters->ComposeBatch(Positions,Air);else Air.Init(-1.,Count);
         TArray<double> H,Natural;
         const bool BoundedSurface=RadialPlan->SurfaceRange.IsValid()||(RadialPlan->WatershedSurface&&RadialPlan->WatershedSurface->SurfaceRange.IsValid());
-        if(AirCutters&&!RadialPlan->Volumes&&BoundedSurface)
+        if(AirCutters&&!RadialPlan->BaseVolume&&!RadialPlan->Volumes&&BoundedSurface)
         {
             constexpr double ExteriorMargin=2.;
             // Outside the generated void, -Air is already a positive exclusion
@@ -187,7 +177,7 @@ bool FCLScene::SampleBaseSurfaces(const FCLSceneQuery& Query, TArray<FCLSceneSur
         }
         return true;
     }
-    if(RadialPlan->Volumes)
+    if(RadialPlan->BaseVolume||RadialPlan->Volumes)
     {
         Out.SetNum(Query.PositionsMeters.Num());
         for(int32 Start=0;Start<Out.Num();Start+=SampleBatchSize)
@@ -211,7 +201,7 @@ bool FCLScene::SampleBaseSurfaces(const FCLSceneQuery& Query, TArray<FCLSceneSur
                 const double Radius=P.Length(),Height=Radius-RadialPlan->RadiusMeters;
                 const double Slope=FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector3d::DotProduct(N,P/Radius),0.,1.)));
                 auto W=RadialPlan->SurfaceWeightsAt(P/Radius,Height,Slope);
-                for(const auto& U:RadialPlan->Volumes->Units)
+                if (RadialPlan->Volumes) for(const auto& U:RadialPlan->Volumes->Units)
                 {
                     auto Ramp=[](double X){const double T=FMath::Clamp(X,0.,1.);return T*T*(3-2*T);};
                     const double Alpha=U.Feather>0?Ramp((Radius-U.Low)/U.Feather)*Ramp((U.High-Radius)/U.Feather):double(Radius>=U.Low&&Radius<=U.High);

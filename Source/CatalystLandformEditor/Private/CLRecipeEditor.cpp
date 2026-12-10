@@ -60,6 +60,7 @@
 #include "Framework/Application/SlateUser.h"
 #include "SceneView.h"
 #include "Scene/CLScene.h"
+#include "Scene/CLGroundSurface.h"
 #include "Model/CLPlanetRecipe.h"
 #include "Model/CLTerrainType.h"
 #include "AssetRegistry/IAssetRegistry.h"
@@ -234,7 +235,7 @@ public:
     {
         FEditorViewportClient::Draw(View, PDI);
         if (!Plan) return;
-        if (Plan->BaseVolume)
+        if (Plan->bBaseOnlyPreview)
         {
             ViewProjection = View->ViewMatrices.GetViewProjectionMatrix();
             ViewRect = View->UnscaledViewRect;
@@ -606,7 +607,7 @@ public:
     {
         if (!NativePreview || NativePreview->IsUpdating() || !Client->bHasProjection) return;
         const auto Plan = NativePreview->PublishedPlan();
-        if (!Plan || !Plan->BaseVolume || Plan != Client->Plan) return;
+        if (!Plan || !Plan->bBaseOnlyPreview || Plan != Client->Plan) return;
         const FVector2D Size = Geometry.GetLocalSize();
         if (Size.X <= 0 || Size.Y <= 0) return;
         const FVector2D Relative = Geometry.AbsoluteToLocal(Screen) / Size;
@@ -739,6 +740,8 @@ class FCLRecipeToolkit : public FCFModelEditorToolkit
     TSharedPtr<IPropertyHandle> RegionProperties;
     double GroundAreaSquareMeters=0;
     TSharedPtr<const FCLCompiledPlanetRecipe> AcceptedSurfacePlan;
+    TSharedPtr<const FCLCompiledPlanetRecipe> BasePreviewPlan;
+    bool bPreviewBaseOnly = false;
     TSharedPtr<const FCLWatershedPresentationGeometry> AcceptedWatershedDebug;
     FCLRecipeEvaluation Evaluation;
     TSharedPtr<const FCLPreparedPlanetCompile> PreparedEdit;
@@ -821,14 +824,14 @@ class FCLRecipeToolkit : public FCFModelEditorToolkit
     bool bPreviewInvalid = false;
     void ApplyPreviewArea()
     {
-        if (!Preview || !Preview->Client->Plan || bPreviewInvalid) return;
+        if (!Preview || !Preview->Client->Plan || (bPreviewInvalid && !bPreviewBaseOnly)) return;
         Preview->Client->AreaWidthMeters = PendingAreaWidth;
         if(!Preview->Client->Plan->Regions.IsEmpty() || !Preview->Client->Plan->SurfacePatches.IsEmpty()) Preview->RebuildAsync(Preview->Client->Plan);
         else Preview->Rebuild(Preview->Client->Plan);
     }
     FText AreaCaption() const
     {
-        const double Width = Preview ? Preview->Client->AreaWidthMeters : 0;
+        const double Width = PendingAreaWidth;
         return FText::FromString(FString::Printf(TEXT("Viewing %.0f m × %.0f m"), Width, Width));
     }
     FDelegateHandle Changed;
@@ -864,7 +867,6 @@ public:
     void Open(UCLPlanetRecipeAsset* Asset, EToolkitMode::Type Mode, TSharedPtr<IToolkitHost> Host)
     {
         EditingAsset = Asset;
-        if (Asset->Recipe.UsesBaseVolume()) InspectorPage = 0;
         ActivePlanet=StaticCastSharedRef<FCLRecipeToolkit>(AsShared());
         Landforms=MakeShared<FCLPlanetLandforms>(Asset);Landforms->Discover();
         Landforms->PreviewChanged=FSimpleDelegate::CreateSP(this,&FCLRecipeToolkit::Refresh);
@@ -906,8 +908,6 @@ public:
             {
                 Builder.AddToolBarButton(FUIAction(FExecuteAction::CreateSP(this,&FCLRecipeToolkit::CreatePlanet)),NAME_None,
                     FText::FromString(TEXT("New planet")),FText::GetEmpty(),FSlateIcon(FAppStyle::GetAppStyleSetName(),TEXT("Icons.Plus")));
-                Builder.AddToolBarButton(FUIAction(FExecuteAction::CreateStatic(&FCLRecipeToolkit::CreateVolumePlanet)),NAME_None,
-                    FText::FromString(TEXT("New Volume Planet")),FText::GetEmpty(),FSlateIcon(FAppStyle::GetAppStyleSetName(),TEXT("Icons.Plus")));
                 Builder.AddToolBarButton(FUIAction(FExecuteAction::CreateSP(this, &FCLRecipeToolkit::Export)), NAME_None,
                     FText::FromString(TEXT("Export recipe")), FText::FromString(TEXT("Export the authored definition through Foundation")));
             }));
@@ -1052,16 +1052,9 @@ public:
     virtual void UnregisterTabSpawners(const TSharedRef<FTabManager>& Manager) override
     {Manager->UnregisterTabSpawner(SectionTab);Manager->UnregisterTabSpawner(PlanetTab);FCFModelEditorToolkit::UnregisterTabSpawners(Manager);}
     void CreatePlanet()
-    { CreatePlanetAsset(false); }
-    static void CreateVolumePlanet()
-    { CreatePlanetAsset(true); }
-    static void CreatePlanetAsset(bool bVolume)
     {
         auto& Tools=FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools")).Get();
-        auto* Factory = NewObject<UCLPlanetRecipeFactory>();
-        Factory->bCreateBaseVolume = bVolume;
-        const TCHAR* Name = bVolume ? TEXT("DA_VolumePlanet") : TEXT("DA_NewPlanet");
-        if(auto* A=Cast<UCLPlanetRecipeAsset>(Tools.CreateAssetWithDialog(Name,TEXT("/Game/LandformDesigner/Planets"),UCLPlanetRecipeAsset::StaticClass(),Factory)))
+        if(auto* A=Cast<UCLPlanetRecipeAsset>(Tools.CreateAssetWithDialog(TEXT("DA_NewPlanet"),TEXT("/Game/LandformDesigner/Planets"),UCLPlanetRecipeAsset::StaticClass(),NewObject<UCLPlanetRecipeFactory>())))
             GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(A);
     }
     bool CommitTectonicLayer(FCLTectonicPreset Preset)
@@ -1264,6 +1257,11 @@ public:
             else {Evaluation.Request(Input,Prepared,true);bPreviewInvalid=false;InspectorError.Reset();if(Globe){Globe->SetAuthoringValid(true);Globe->SetEvaluationPending(true);}PumpEvaluation();}
         }
         else if((!Evaluation.IsBusy()||PublishedEvaluation==Evaluation.Latest())&&AcceptedSurfacePlan&&!bPreviewInvalid)PublishPlan(AcceptedSurfacePlan,true);
+        if (bPreviewBaseOnly)
+        {
+            if (CanPreviewBase()) RefreshBasePreview();
+            else SetBaseOnly(false);
+        }
         RefreshAllUI(EditingAsset,false);
     }
     bool PrepareEdit(const FCLPlanetRecipe& R,FString& Error)
@@ -1275,7 +1273,7 @@ public:
         // Give VPP its first publication and usable collision before starting
         // cave generation. Keep the accepted surface interactive during that job.
         if(Evaluation.AwaitingSurface()&&PublishedEvaluation==Evaluation.Latest()&&
-            (UsesGlobePreview()?Globe&&Globe->IsSurfaceReady(AcceptedSurfacePlan):Preview&&Preview->IsSurfaceReady(AcceptedSurfacePlan)))
+            (bPreviewBaseOnly||(UsesGlobePreview()?Globe&&Globe->IsSurfaceReady(AcceptedSurfacePlan):Preview&&Preview->IsSurfaceReady(AcceptedSurfacePlan))))
         {
 #if WITH_DEV_AUTOMATION_TESTS
             if(!HoldCavesForTesting)
@@ -1301,15 +1299,51 @@ public:
         if (Plan)
         {
             Status = FString::Printf(TEXT("%s | radius %.0f m | %d broad features | %d editorial Landforms | %d generated regions"), *Asset->Recipe.Name, Plan->RadiusMeters, Asset->Recipe.BaseStructure.Num(), Asset->Recipe.TerrainRegions.Num(), Plan->GeneratedRegions?Plan->GeneratedRegions->Cells.Num():0);
-            if (Preview)
-            {
-                if(UsesGlobePreview()){Preview->CancelPendingBuild();Preview->Client->Plan=Plan;}
-                else if (!Plan->Regions.IsEmpty() || !Plan->SurfacePatches.IsEmpty()) Preview->RebuildAsync(Plan); else Preview->Rebuild(Plan);
-                if(Globe){if(bGlobe){Globe->Rebuild(Plan,AcceptedWatershedDebug,PreserveWalk);}else Globe->Cancel();}
-                if (PendingAreaWidth <= 0)
-                    PendingAreaWidth = Plan->BaseVolume ? FCLSectionGeometry::DefaultWidth(*Plan) : Preview->Client->AreaWidthMeters;
-            }
+            if (!bPreviewBaseOnly) PublishPreview(Plan, AcceptedWatershedDebug, PreserveWalk);
         }
+    }
+    void PublishPreview(const TSharedPtr<const FCLCompiledPlanetRecipe>& Plan,
+        TSharedPtr<const FCLWatershedPresentationGeometry> Debug = nullptr, bool PreserveWalk = true)
+    {
+        if (!Preview || !Plan) return;
+        if (UsesGlobePreview())
+        {
+            Preview->CancelPendingBuild();
+            Preview->Client->Plan = Plan;
+            Globe->Rebuild(Plan, MoveTemp(Debug), PreserveWalk);
+        }
+        else
+        {
+            Preview->RebuildAsync(Plan);
+            Globe->Cancel();
+        }
+        if (PendingAreaWidth <= 0) PendingAreaWidth = FCLSectionGeometry::DefaultWidth(*Plan);
+    }
+    void RefreshBasePreview()
+    {
+        const auto& Recipe = RecipeAsset()->Recipe;
+        if (!BasePreviewPlan || Recipe.RadiusMeters != BasePreviewPlan->RadiusMeters ||
+            Recipe.BaseSurfaceNormalized != BasePreviewPlan->SourceRecipe->BaseSurfaceNormalized ||
+            Recipe.Seed != BasePreviewPlan->SourceRecipe->Seed ||
+            !FCLBaseVolumeSettings::StaticStruct()->CompareScriptStruct(&Recipe.BaseVolume, &BasePreviewPlan->SourceRecipe->BaseVolume, 0))
+        {
+            FString Error;
+            if (auto Plan = FCLPlanetCompiler::CompileBasePreview(Recipe, Error))
+                BasePreviewPlan = MoveTemp(Plan);
+        }
+        PublishPreview(BasePreviewPlan);
+    }
+    bool CanPreviewBase() const
+    {
+        const auto& Recipe = RecipeAsset()->Recipe;
+        return Recipe.bUseBaseVolume && Recipe.Coordinates == ECLTerrainCoordinates::SphericalSurface &&
+            !Recipe.MeasuredTerrain.IsActive();
+    }
+    void SetBaseOnly(bool bEnabled)
+    {
+        bPreviewBaseOnly = bEnabled && CanPreviewBase();
+        if (bPreviewBaseOnly) RefreshBasePreview();
+        else PublishPreview(AcceptedSurfacePlan, AcceptedWatershedDebug);
     }
     bool UsesGlobePreview()const{return bGlobe;}
     bool EvaluationUpdating()const{return Evaluation.IsBusy()||(UsesGlobePreview()?Globe&&Globe->IsUpdating():Preview&&Preview->IsUpdating());}
@@ -1367,23 +1401,17 @@ public:
                         [SNew(SVerticalBox)+SVerticalBox::Slot().AutoHeight()[SNew(STextBlock).Text(this,&FCLRecipeToolkit::EvaluationCaption)]
                             +SVerticalBox::Slot().AutoHeight().Padding(0,4,0,0)[SNew(SBox).WidthOverride(200)[SNew(SProgressBar).Percent_Lambda([this]{return TOptional<float>(EvaluationFraction().Get(0.f));}).Visibility_Lambda([this]{return EvaluationFraction().IsSet()?EVisibility::HitTestInvisible:EVisibility::Collapsed;})]]]]
                 + SOverlay::Slot()[SAssignNew(Annotations, SCLHeightAnnotations).Client(Preview->Client).Session(RadialGuidesSession).Globe(Globe).UseGlobe_Lambda([this]{return UsesGlobePreview();})
-                    .Visibility_Lambda([this] { return !bGlobe&&RecipeAsset()->Recipe.UsesBaseVolume()?EVisibility::Collapsed:EVisibility::SelfHitTestInvisible; })]
+                    .Visibility_Lambda([this] { return !bGlobe&&bPreviewBaseOnly?EVisibility::Collapsed:EVisibility::SelfHitTestInvisible; })]
                 + SOverlay::Slot().VAlign(VAlign_Top).Padding(12)[SNew(SBorder).Padding(10)
                     .Visibility_Lambda([this] { return bPreviewInvalid ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
                     .BorderBackgroundColor(FLinearColor(.12, .06, .025, .95))
                     [SNew(STextBlock).AutoWrapText(true).ColorAndOpacity(FLinearColor(1, .65, .3))
                         .Text_Lambda([this] { return FText::FromString(Status + TEXT("\nThe displayed terrain does not reflect the current layer settings.")); })]];
-        if (RecipeAsset()->Recipe.UsesBaseVolume())
-        {
-            Preview->Client->bGuides = false;
-            Globe->SetPlayerLocationVisible(false);
-            Globe->SetGuides(RecipeAsset()->Recipe.RadialGuides, false);
-        }
         return Content;
     }
     void WalkHere()
     {
-        if(EvaluationUpdating()||bPreviewInvalid||RecipeAsset()->Recipe.UsesBaseVolume())return;
+        if(EvaluationUpdating()||bPreviewInvalid||bPreviewBaseOnly)return;
         if(!Globe||Globe->WalkLocation().IsNearlyZero()||!FCLPlanetInspection::Launch.IsBound())return;
         FCLPlanetInspectionRequest Request;Request.SourceAsset=RecipeAsset();FString Error;
         if(!RecipeAsset()->ExportJsonString(Request.RecipeJson,Error)){WalkStatus=Error;InspectorError=Error;return;}
@@ -1671,7 +1699,21 @@ public:
     }
     void BuildVolumeInspector(IDetailCategoryBuilder& Category)
     {
+        InspectorRow(Category, TEXT("Use base volume"), SNew(SCheckBox)
+            .IsEnabled_Lambda([this]{const auto& R=RecipeAsset()->Recipe;return R.Coordinates==ECLTerrainCoordinates::SphericalSurface&&!R.MeasuredTerrain.IsActive();})
+            .IsChecked_Lambda([this]{return RecipeAsset()->Recipe.bUseBaseVolume?ECheckBoxState::Checked:ECheckBoxState::Unchecked;})
+            .OnCheckStateChanged_Lambda([this](ECheckBoxState State)
+            {
+                auto Recipe = RecipeAsset()->Recipe;
+                Recipe.bUseBaseVolume = State == ECheckBoxState::Checked;
+                const FCLBaseVolumeSettings Defaults;
+                if (Recipe.bUseBaseVolume && FCLBaseVolumeSettings::StaticStruct()->CompareScriptStruct(&Recipe.BaseVolume, &Defaults, 0))
+                    Recipe.BaseVolume.ApplyCharacter(0.);
+                const FScopedTransaction Transaction(FText::FromString(TEXT("Change base terrain generator")));
+                CommitSurfaceRecipe(MoveTemp(Recipe));
+            }));
         InspectorRow(Category, TEXT("Character"), SNew(SHorizontalBox)
+            .IsEnabled_Lambda([this]{return CanPreviewBase();})
             + SHorizontalBox::Slot().FillWidth(1).Padding(0,0,8,0)
             [SAssignNew(VolumeSlider, SSlider)
                 .Value_Lambda([this]{ return float(RecipeAsset()->Recipe.BaseVolume.Character); })
@@ -1697,7 +1739,7 @@ public:
         VolumeDraft = MakeShared<FStructOnScope>(FCLBaseVolumeSettings::StaticStruct());
         *reinterpret_cast<FCLBaseVolumeSettings*>(VolumeDraft->GetStructMemory()) = RecipeAsset()->Recipe.BaseVolume;
         AddLayerAdvanced(Category, VolumeDraft.ToSharedRef(), {TEXT("Character")},
-            TAttribute<bool>::CreateLambda([this]{ return !VolumeTransaction; }), VolumeProperties);
+            TAttribute<bool>::CreateLambda([this]{ return CanPreviewBase() && !VolumeTransaction; }), VolumeProperties);
         Category.SetShowAdvanced(false);
     }
     void BuildPlanetInspector(IDetailLayoutBuilder& B,int32 Page)
@@ -1707,10 +1749,9 @@ public:
         auto Add=[&](IDetailCategoryBuilder& C,const TCHAR* Name,bool Advanced=false){C.AddProperty(Property(Name),EPropertyLocation::Type(Advanced?EPropertyLocation::Advanced:EPropertyLocation::Default));};
         if(Page==0)
         {
-            const bool bVolume = RecipeAsset()->Recipe.UsesBaseVolume();
             auto& C=B.EditCategory(TEXT("Body"),FText::FromString(TEXT("Planet")));C.SetSortOrder(0);
             Add(C,TEXT("Name"));Add(C,TEXT("RadiusMeters"));
-            if (!bVolume) InspectorRow(C,TEXT("Surface area"),SNew(STextBlock).ToolTipText(FText::FromString(TEXT("Composed exterior ground including relief, estimated on a 64 × 64 grid per cube face. Includes ground beneath oceans; excludes cave interiors.")))
+            InspectorRow(C,TEXT("Surface area"),SNew(STextBlock).ToolTipText(FText::FromString(TEXT("Composed exterior ground including relief, estimated on a 64 × 64 grid per cube face. Includes ground beneath oceans; excludes cave interiors.")))
                 .Text_Lambda([this]{return GroundAreaSquareMeters>0?FText::FromString(FString::Printf(TEXT("%.3f km²%s"),GroundAreaSquareMeters/1.e6,Evaluation.IsBusy()?TEXT(" (updating…)"):TEXT(""))):FText::FromString(TEXT("Measuring…"));}));
             auto SetPeriod=[this](double Seconds){if(!FMath::IsFinite(Seconds))return;auto R=RecipeAsset()->Recipe;R.RotationPeriodSeconds=FMath::Clamp(Seconds,60.,315576000.);const FScopedTransaction Tx(FText::FromString(TEXT("Change planet rotation")));CommitSurfaceRecipe(MoveTemp(R));};
             InspectorRow(C,TEXT("Rotation Speed (°/s)"),SNew(SNumericEntryBox<double>).MinValue(360./315576000.).MaxValue(6.).AllowSpin(false).MinFractionalDigits(4).MaxFractionalDigits(8)
@@ -1725,7 +1766,7 @@ public:
             Add(C,TEXT("BaseSurfaceNormalized"),true);Add(C,TEXT("Seed"),true);
             const auto Surfaces=Property(TEXT("SurfaceStack"));Surfaces->SetPropertyDisplayName(FText::FromString(TEXT("Fallback surface rules")));
             Surfaces->SetToolTipText(FText::FromString(TEXT("Material rules used when Rock is disabled. Enabled Rock owns exposed geological materials.")));
-            if (!bVolume) C.AddProperty(Surfaces,EPropertyLocation::Advanced);
+            C.AddProperty(Surfaces,EPropertyLocation::Advanced);
             C.AddProperty(B.GetProperty(GET_MEMBER_NAME_CHECKED(UCLPlanetRecipeAsset,RadialGuideLibrary)),EPropertyLocation::Advanced);
             InspectorRow(C,TEXT("Guide set"),SNew(SHorizontalBox)
                 +SHorizontalBox::Slot().FillWidth(1)[SNew(SInlineEditableTextBlock).Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
@@ -1739,18 +1780,12 @@ public:
                 +SHorizontalBox::Slot().AutoWidth()[SNew(SButton).Text(FText::FromString(TEXT("Duplicate"))).OnClicked_Lambda([this]{RadialGuidesSession->NewSet();return FReply::Handled();})]
                 +SHorizontalBox::Slot().AutoWidth()[SNew(SButton).Text(FText::FromString(TEXT("Remove"))).OnClicked_Lambda([this]{RadialGuidesSession->RemoveSet();return FReply::Handled();})],true);
             C.SetShowAdvanced(false);
-            if (bVolume)
-            {
-                auto& Volume = B.EditCategory(TEXT("Volume"), FText::FromString(TEXT("Volume")));
-                Volume.SetSortOrder(1);
-                BuildVolumeInspector(Volume);
-            }
-            else
-            {
-                auto& E=B.EditCategory(TEXT("SurfaceDistribution"),FText::FromString(TEXT("Surface Distribution")));
-                E.SetSortOrder(1);
-                BuildSurfaceInspector(E);
-            }
+            auto& Volume = B.EditCategory(TEXT("Volume"), FText::FromString(TEXT("Base Volume")));
+            Volume.SetSortOrder(1);
+            BuildVolumeInspector(Volume);
+            auto& Distribution=B.EditCategory(TEXT("SurfaceDistribution"),FText::FromString(TEXT("Surface Distribution")));
+            Distribution.SetSortOrder(2);
+            BuildSurfaceInspector(Distribution);
         }
         else if(Page==1)
         {
@@ -1819,27 +1854,29 @@ public:
                 +SHorizontalBox::Slot().AutoWidth()[SNew(SButton).Text(FText::FromString(TEXT("Frame"))).OnClicked_Lambda([this]{if(Globe&&bGlobe)Globe->Frame();return FReply::Handled();})]);
             InspectorRow(C,TEXT("Radial Guides"),SNew(SCheckBox).IsChecked_Lambda([this]{return Preview&&Preview->Client->bGuides?ECheckBoxState::Checked:ECheckBoxState::Unchecked;})
                 .OnCheckStateChanged_Lambda([this](ECheckBoxState V){if(Preview){Preview->Client->bGuides=V==ECheckBoxState::Checked;Preview->Client->Invalidate();if(Globe)Globe->SetGuides(RecipeAsset()->Recipe.RadialGuides,Preview->Client->bGuides);}}));
-            if (RecipeAsset()->Recipe.UsesBaseVolume())
-            {
-                InspectorRow(C, TEXT("Cutaway offset (m)"), SNew(SNumericEntryBox<double>)
-                    .AllowSpin(false)
-                    .MinValue_Lambda([this]{ return TOptional<double>(-.4 * PendingAreaWidth); })
-                    .MaxValue_Lambda([this]{ return TOptional<double>(.4 * PendingAreaWidth); })
-                    .Value_Lambda([this]{ return TOptional<double>(Preview ? Preview->CutawayOffsetMeters : 0.); })
-                    .OnValueCommitted_Lambda([this](double Offset, ETextCommit::Type Type)
-                    {
-                        if (!Preview || Type == ETextCommit::OnCleared) return;
-                        Preview->CutawayOffsetMeters = FMath::Clamp(Offset, -.4 * PendingAreaWidth, .4 * PendingAreaWidth);
-                        if (bGlobe) { bGlobe = false; Refresh(); }
-                        else ApplyPreviewArea();
-                    }));
-                return;
-            }
+            InspectorRow(C,TEXT("Base only"),SNew(SCheckBox)
+                .IsEnabled_Lambda([this]{return CanPreviewBase();})
+                .ToolTipText(FText::FromString(TEXT("Show only the base volume in the globe and cutaway.")))
+                .IsChecked_Lambda([this]{return bPreviewBaseOnly?ECheckBoxState::Checked:ECheckBoxState::Unchecked;})
+                .OnCheckStateChanged_Lambda([this](ECheckBoxState State){SetBaseOnly(State==ECheckBoxState::Checked);}));
+            InspectorRow(C, TEXT("Cutaway offset (m)"), SNew(SNumericEntryBox<double>)
+                .IsEnabled_Lambda([this]{return bPreviewBaseOnly;})
+                .AllowSpin(false)
+                .MinValue_Lambda([this]{return TOptional<double>(-.4 * PendingAreaWidth);})
+                .MaxValue_Lambda([this]{return TOptional<double>(.4 * PendingAreaWidth);})
+                .Value_Lambda([this]{return TOptional<double>(Preview ? Preview->CutawayOffsetMeters : 0.);})
+                .OnValueCommitted_Lambda([this](double Offset, ETextCommit::Type Type)
+                {
+                    if (!Preview || Type == ETextCommit::OnCleared) return;
+                    Preview->CutawayOffsetMeters = FMath::Clamp(Offset, -.4 * PendingAreaWidth, .4 * PendingAreaWidth);
+                    if (bGlobe) { bGlobe = false; Refresh(); }
+                    else ApplyPreviewArea();
+                }));
             InspectorRow(C,TEXT("Ocean"),SNew(SCheckBox).IsChecked_Lambda([this]{return Globe&&Globe->IsOceanVisible()?ECheckBoxState::Checked:ECheckBoxState::Unchecked;})
                 .OnCheckStateChanged_Lambda([this](ECheckBoxState V){if(Globe)Globe->SetOceanVisible(V==ECheckBoxState::Checked);}));
             InspectorRow(C,TEXT("Globe grid"),SNew(SCheckBox).IsChecked_Lambda([this]{return Globe&&Globe->IsGlobeGridVisible()?ECheckBoxState::Checked:ECheckBoxState::Unchecked;})
                 .OnCheckStateChanged_Lambda([this](ECheckBoxState V){if(Globe)Globe->SetGlobeGrid(V==ECheckBoxState::Checked);}));
-            InspectorRow(C,TEXT("Channel"),SNew(SButton).Text(FText::FromString(TEXT("Focus largest channel"))).IsEnabled_Lambda([this]{return AcceptedSurfacePlan&&AcceptedSurfacePlan->Watershed&&!AcceptedSurfacePlan->Watershed->GetChannels().IsEmpty();}).OnClicked_Lambda([this]{if(!bGlobe){bGlobe=true;Refresh();}if(Globe)Globe->FocusWatershed();return FReply::Handled();}));
+            InspectorRow(C,TEXT("Channel"),SNew(SButton).Text(FText::FromString(TEXT("Focus largest channel"))).IsEnabled_Lambda([this]{return !bPreviewBaseOnly&&AcceptedSurfacePlan&&AcceptedSurfacePlan->Watershed&&!AcceptedSurfacePlan->Watershed->GetChannels().IsEmpty();}).OnClicked_Lambda([this]{if(!bGlobe){bGlobe=true;Refresh();}if(Globe)Globe->FocusWatershed();return FReply::Handled();}));
             InspectorRow(C,TEXT("Section area"),SNew(SHorizontalBox)
                 +SHorizontalBox::Slot().FillWidth(1)[SNew(SSlider).Value_Lambda([this]{return float((PendingAreaWidth-100)/900);})
                     .OnMouseCaptureBegin_Lambda([this]{bAreaDragging=true;}).OnMouseCaptureEnd_Lambda([this]{bAreaDragging=false;ApplyPreviewArea();})
@@ -1868,7 +1905,7 @@ public:
         const TWeakPtr<FCLRecipeToolkit> Weak=StaticCastSharedRef<FCLRecipeToolkit>(AsShared());
         for(int32 Page=0;Page<BuiltInInspectorCount;++Page)
         {
-            if(Page!=BuiltInInspectorCount-1 && (!RecipeAsset()->Recipe.UsesBaseVolume() || Page==0))Tabs->AddSlot().FillWidth(1)[SNew(SCheckBox).Style(FAppStyle::Get(),"DetailsView.SectionButton")
+            if(Page!=BuiltInInspectorCount-1)Tabs->AddSlot().FillWidth(1)[SNew(SCheckBox).Style(FAppStyle::Get(),"DetailsView.SectionButton")
                 .IsChecked_Lambda([this,Page]{return InspectorPage==Page?ECheckBoxState::Checked:ECheckBoxState::Unchecked;})
                 .OnCheckStateChanged_Lambda([this,Page](ECheckBoxState V){if(V==ECheckBoxState::Checked)SelectInspectorPage(Page);})[InspectorLabel(Names[Page])]];
             FDetailsViewArgs Args;Args.bUpdatesFromSelection=false;Args.bHideSelectionTip=true;Args.NameAreaSettings=FDetailsViewArgs::HideNameArea;Args.ViewIdentifier=FName(*FString::Printf(TEXT("CLPlanetInspector%d"),Page));
@@ -1898,7 +1935,6 @@ public:
         BuilderExtensions.Reset();
         for(const auto& Provider:FCLPlanetBuilderExtensions::Providers())
         {
-            if (RecipeAsset()->Recipe.UsesBaseVolume()) break;
             const int32 Page=BuiltInInspectorCount+BuilderExtensions.Num();
             FCLPlanetBuilderContext Context;Context.Planet=RecipeAsset();
             Context.GetPlan=[Weak]{if(auto E=Weak.Pin())return E->AcceptedSurfacePlan;return TSharedPtr<const FCLCompiledPlanetRecipe>();};
@@ -1969,9 +2005,6 @@ public:
             Menu->FindOrAddSection(TEXT("CatalystLandform")).AddMenuEntry(TEXT("LandformPlanetRecipe"),
                 FText::FromString(TEXT("Planet")), FText::FromString(TEXT("Edit the assembled planet")),
                 FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&OpenPlanetRecipe)));
-            Menu->FindOrAddSection(TEXT("CatalystLandform")).AddMenuEntry(TEXT("LandformVolumePlanet"),
-                FText::FromString(TEXT("New Volume Planet")), FText::FromString(TEXT("Create a volume recipe in Planet")),
-                FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&FCLRecipeToolkit::CreateVolumePlanet)));
         }));
     }
     virtual void ShutdownModule() override
@@ -1991,11 +2024,6 @@ UCLPlanetRecipeFactory::UCLPlanetRecipeFactory()
 UObject* UCLPlanetRecipeFactory::FactoryCreateNew(UClass* Class, UObject* Parent, FName Name, EObjectFlags Flags, UObject*, FFeedbackContext*)
 {
     auto* A=NewObject<UCLPlanetRecipeAsset>(Parent, Class, Name, Flags);
-    if (bCreateBaseVolume)
-    {
-        A->Recipe = FCLPlanetCompiler::VolumePlanet();
-        return A;
-    }
     A->Recipe=FCLPlanetCompiler::BasePlanet();A->Recipe.UseGuidedGeology();A->Recipe.Caves.AlgorithmVersion=9;A->Recipe.SurfaceStack=FCLSurfaceStack::MakeDefault();
     FString MaterialError;const auto Materials=FCLCompiledSurfaceLibrary::Resolve(MaterialError);
     if(!Materials||!A->Recipe.Rock.BindBedrockMaterials(*Materials,MaterialError)){UE_LOG(LogTemp,Error,TEXT("Cannot create planet: %s"),*MaterialError);return nullptr;}
@@ -2005,6 +2033,8 @@ UObject* UCLPlanetRecipeFactory::FactoryCreateNew(UClass* Class, UObject* Parent
         A->SetRadialGuideSet(Library, FGuid(0xBF085A32, 0x67412263, 0x20A731BE, 0x8B5C82FB), Error);
         A->Recipe.BaseSurfaceNormalized = .75;
     }
+    A->Recipe.bUseBaseVolume = true;
+    A->Recipe.BaseVolume.ApplyCharacter(.5);
     return A; }
 TSoftClassPtr<UObject> UCLRecipeAssetDefinition::GetAssetClass() const { return UCLPlanetRecipeAsset::StaticClass(); }
 EAssetCommandResult UCLRecipeAssetDefinition::OpenAssets(const FAssetOpenArgs& Args) const
@@ -3705,10 +3735,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCLVolumePlanetEditorTest, "Catalyst.Landform.B
 bool FCLVolumePlanetEditorTest::RunTest(const FString&)
 {
     auto* Factory = NewObject<UCLPlanetRecipeFactory>();
-    Factory->bCreateBaseVolume = true;
-    auto* Package = CreatePackage(*(TEXT("/Temp/VolumeReview_") + FGuid::NewGuid().ToString(EGuidFormats::Digits)));
+    auto* Package = CreatePackage(*(TEXT("/Temp/PlanetBaseReview_") + FGuid::NewGuid().ToString(EGuidFormats::Digits)));
     auto* Asset = CastChecked<UCLPlanetRecipeAsset>(Factory->FactoryCreateNew(
-        UCLPlanetRecipeAsset::StaticClass(), Package, TEXT("VolumeReview"), RF_Transactional, nullptr, nullptr));
+        UCLPlanetRecipeAsset::StaticClass(), Package, TEXT("PlanetBaseReview"), RF_Transactional, nullptr, nullptr));
     const FCLPlanetRecipe Original = Asset->Recipe;
     FString Error;
     const auto Scene = FCLScene::FromPlanet(FCLPlanetCompiler::Compile(Original, Error), Error);
@@ -3797,6 +3826,9 @@ bool FCLVolumePlanetEditorTest::RunTest(const FString&)
     }
 
     auto Legacy = Original;
+    Legacy.SchemaVersion = FCLPlanetRecipe::LegacyVolumeSchema;
+    Legacy.bUseBaseVolume = false;
+    Legacy.SurfaceStack = FCLSurfaceStack();
     Legacy.BaseVolume = FCLBaseVolumeSettings();
     const auto LegacyPlan = FCLPlanetCompiler::Compile(Legacy, Error);
     if (!TestTrue(TEXT("A recipe using the original volume profile compiles"), LegacyPlan && LegacyPlan->BaseVolume)) return false;
@@ -3805,22 +3837,90 @@ bool FCLVolumePlanetEditorTest::RunTest(const FString&)
 
     FString Json;
     auto* Imported = NewObject<UCLPlanetRecipeAsset>();
-    if (!TestTrue(TEXT("Schema 24 exports and imports"), Asset->ExportJsonString(Json, Error) && Imported->ImportRecipeJson(Json, Error)))
+    auto* LegacyAsset = NewObject<UCLPlanetRecipeAsset>();
+    LegacyAsset->Recipe = Legacy;
+    if (!TestTrue(TEXT("The former standalone volume imports as an ordinary planet"),
+        LegacyAsset->ExportJsonString(Json, Error) && Imported->ImportRecipeJson(Json, Error)))
     {
         AddError(Error);
         return false;
     }
+    TestTrue(TEXT("The imported recipe stores the volume in the ordinary schema"),
+        Imported->Recipe.bUseBaseVolume && Imported->Recipe.SchemaVersion != FCLPlanetRecipe::LegacyVolumeSchema);
     const auto ImportedPlan = FCLPlanetCompiler::Compile(Imported->Recipe, Error);
     if (!TestTrue(TEXT("Imported recipe retains its volume provider"), ImportedPlan && ImportedPlan->BaseVolume)) return false;
-    TArray<FCLSceneShapeSample> Samples;
-    TestTrue(TEXT("Scene evaluates the authored density"), Scene->SampleShape({MakeArrayView(&Probe, 1)}, Samples, Error) && Samples.Num()==1);
-    if (Samples.Num()==1)
-        TestEqual(TEXT("JSON preserves density exactly"), ImportedPlan->BaseVolume->Sample(Probe), Samples[0].FieldMeters);
+    TestEqual(TEXT("Import preserves the old density exactly"),
+        ImportedPlan->BaseVolume->Sample(Probe), LegacyPlan->BaseVolume->Sample(Probe));
+
+    auto HeightRecipe = Original;
+    HeightRecipe.bUseBaseVolume = false;
+    const auto HeightPlan = FCLPlanetCompiler::Compile(HeightRecipe, Error);
+    TestTrue(TEXT("Existing height recipes retain their generator"), HeightPlan && !HeightPlan->BaseVolume);
+
+    FCLNoiseLayer Layer;
+    Layer.Name = TEXT("Existing terrain layer");
+    Layer.Minimum.Guide = TEXT("SurfaceMin");
+    Layer.Maximum.Guide = TEXT("SurfaceMax");
+    Layer.WavelengthMeters = 380.;
+    Asset->Recipe.NoiseLayers.Add(Layer);
+    const FCLPlanetRecipe LayeredRecipe = Asset->Recipe;
+    const auto LayeredPlan = FCLPlanetCompiler::Compile(LayeredRecipe, Error);
+    if (!TestTrue(TEXT("The ordinary compiled planet retains its surface rules and terrain layer"),
+        LayeredPlan && LayeredPlan->BaseVolume && LayeredPlan->Surfaces && LayeredPlan->SurfaceRange))
+    {
+        AddError(Error);
+        return false;
+    }
+    const auto Base = FCLPlanetCompiler::CompileBasePreview(LayeredRecipe, Error);
+    const auto LayeredScene = FCLScene::FromPlanet(LayeredPlan, Error);
+    const auto BaseScene = FCLScene::FromPlanet(Base, Error);
+    if (!TestTrue(TEXT("Both preview views expose a whole-body scene"), LayeredScene && BaseScene)) return false;
+    TArray<FCLSceneShapeSample> Full, Raw;
+    const FVector Direction = Probe.GetSafeNormal();
+    const double Delta = LayeredPlan->SampleHeightMeters(Direction) - LayeredPlan->BaseHeightMeters;
+    const FVector Displaced = Probe + Direction * Delta;
+    TestTrue(TEXT("The existing layer displaces the volume"), FMath::Abs(Delta) > .01);
+    const bool Sampled = LayeredScene->SampleShape({MakeArrayView(&Displaced, 1)}, Full, Error) &&
+        BaseScene->SampleShape({MakeArrayView(&Probe, 1)}, Raw, Error);
+    if (TestTrue(TEXT("Base and layered scenes are sampleable"), Sampled))
+    {
+        TestTrue(TEXT("Layering retains the XYZ field along the displaced ray"),
+            FMath::IsNearlyEqual(Full[0].FieldMeters, Raw[0].FieldMeters, 1.e-6));
+        TestEqual(TEXT("Base only samples the authored volume directly"), Raw[0].FieldMeters, Base->BaseVolume->Sample(Probe));
+    }
+
+    TArray<FCLGroundSurfaceSample> Contacts;
+    const auto Ground = FCLGroundSurfaceSampler::Make(LayeredPlan, Error);
+    if (TestTrue(TEXT("Ground consumers find a supported contact on the assembled volume"),
+        Ground && Ground->Sample(MakeArrayView(&Direction, 1), Contacts, Error) &&
+        Contacts.Num() == 1 && Contacts[0].bSupported))
+    {
+        const FVector P = Contacts[0].PositionMeters;
+        const FVector AroundContact[] = {P - .1 * Direction, P + .1 * Direction};
+        TestTrue(TEXT("The ground contact brackets the actual assembled surface"),
+            LayeredScene->SampleShape({MakeArrayView(AroundContact)}, Full, Error) &&
+            Full[0].FieldMeters < 0. && Full[1].FieldMeters > 0.);
+    }
 
     auto Editor = MakeShared<FCLRecipeToolkit>();
     Editor->Open(Asset, EToolkitMode::Standalone, nullptr);
-    TestEqual(TEXT("Volume recipes open on the Planet page"), Editor->InspectorPage, 0);
+    Editor->SelectInspectorPage(0);
     TestTrue(TEXT("Planet exposes a native Character slider"), Editor->VolumeSlider.IsValid());
+    TestEqual(TEXT("The original pages and installed extensions are available"),
+        Editor->InspectorPages->GetNumWidgets(), FCLRecipeToolkit::BuiltInInspectorCount + FCLPlanetBuilderExtensions::Providers().Num());
+    Editor->AwaitEvaluationForTesting();
+    const auto Accepted = Editor->AcceptedSurfacePlan;
+    const bool WasDirty = Asset->GetPackage()->IsDirty();
+    Editor->SetBaseOnly(true);
+    TestTrue(TEXT("Solo preview retains the full accepted recipe and displays a separate field"),
+        Accepted && Editor->AcceptedSurfacePlan == Accepted && Editor->BasePreviewPlan &&
+        Editor->Preview->Client->Plan == Editor->BasePreviewPlan);
+    Editor->SetBaseOnly(false);
+    TestTrue(TEXT("Leaving Base only restores the original accepted plan"),
+        Editor->Preview->Client->Plan == Accepted);
+    TestEqual(TEXT("Preview selection leaves the package dirty state alone"), Asset->GetPackage()->IsDirty(), WasDirty);
+    TestTrue(TEXT("Preview selection leaves the recipe alone"),
+        FCLPlanetRecipe::StaticStruct()->CompareScriptStruct(&LayeredRecipe, &Asset->Recipe, 0));
     Editor->BeginVolumeDrag();
     Editor->SetVolumeCharacter(.25f);
     Editor->SetVolumeCharacter(1.f);
@@ -3828,24 +3928,16 @@ bool FCLVolumePlanetEditorTest::RunTest(const FString&)
     TestEqual(TEXT("The knob commits the final setting"), Asset->Recipe.BaseVolume.Character, 1.);
     GEditor->UndoTransaction();
     TestTrue(TEXT("A single Undo restores the full gesture"),
-        FCLPlanetRecipe::StaticStruct()->CompareScriptStruct(&Original, &Asset->Recipe, 0));
+        FCLPlanetRecipe::StaticStruct()->CompareScriptStruct(&LayeredRecipe, &Asset->Recipe, 0));
     GEditor->RedoTransaction();
     TestEqual(TEXT("Redo restores the final setting"), Asset->Recipe.BaseVolume.Character, 1.);
     struct FCase
     {
-        int32 Seed;
         double Character;
         bool bCutaway;
+        bool bBaseOnly;
     };
-    TArray<FCase> Cases;
-    for (int32 Seed : Seeds)
-    {
-        for (const double Character : Anchors)
-        {
-            Cases.Add({Seed, Character, false});
-            Cases.Add({Seed, Character, true});
-        }
-    }
+    TArray<FCase> Cases = {{.55, false, false}, {.55, false, true}, {.55, true, true}, {1., true, true}, {.55, true, false}};
 
     class FReview final : public IAutomationLatentCommand
     {
@@ -3860,6 +3952,7 @@ bool FCLVolumePlanetEditorTest::RunTest(const FString&)
             UCLPlanetRecipeAsset* InAsset, TArray<FCase> InCases)
             : Test(InTest), Editor(MoveTemp(InEditor)), Asset(InAsset), Cases(MoveTemp(InCases))
         {
+            Editor->SelectInspectorPage(FCLRecipeToolkit::BuiltInInspectorCount-1);
             Editor->Preview->CutawayOffsetMeters = -95.;
             SelectCase();
         }
@@ -3868,13 +3961,13 @@ bool FCLVolumePlanetEditorTest::RunTest(const FString&)
             const FCase& Case = Cases[Index];
             Started = FPlatformTime::Seconds();
             Editor->bGlobe = !Case.bCutaway;
+            Editor->SetBaseOnly(Case.bBaseOnly);
             auto Settings = Asset->Recipe.BaseVolume;
-            if (Settings.Seed == Case.Seed && Settings.Character == Case.Character)
+            if (Settings.Character == Case.Character)
             {
                 Editor->Refresh();
                 return;
             }
-            Settings.Seed = Case.Seed;
             Settings.ApplyCharacter(Case.Character);
             Test.TestTrue(TEXT("Planet accepts the review settings"), Editor->CommitVolume(Settings));
         }
@@ -3889,12 +3982,12 @@ bool FCLVolumePlanetEditorTest::RunTest(const FString&)
             };
             if (FPlatformTime::Seconds() - Started > 90.)
             {
-                Test.AddError(FString::Printf(TEXT("%s failed to publish seed %d at Character %.2f: %s"),
-                    Case.bCutaway ? TEXT("Cutaway") : TEXT("Globe"), Case.Seed, Case.Character, *Editor->Status));
+                Test.AddError(FString::Printf(TEXT("%s failed to publish at Character %.2f: %s"),
+                    Case.bCutaway ? TEXT("Cutaway") : TEXT("Globe"), Case.Character, *Editor->Status));
                 return Close();
             }
 
-            const auto Plan = Editor->AcceptedSurfacePlan;
+            const auto Plan = Case.bBaseOnly ? Editor->BasePreviewPlan : Editor->AcceptedSurfacePlan;
             if (!Plan || Editor->EvaluationUpdating()) return false;
             if (GShaderCompilingManager && GShaderCompilingManager->IsCompiling())
             {
@@ -3906,7 +3999,7 @@ bool FCLVolumePlanetEditorTest::RunTest(const FString&)
             auto* Native = Case.bCutaway ? Editor->Preview->NativePreview.Get() : Editor->Globe->NativeForTesting();
             if (!Test.TestTrue(TEXT("Current editor view publishes the requested native VPP terrain"),
                 Native && Native->UsesNativePresentation() && Plan->BaseVolume &&
-                Plan->SourceRecipe->BaseVolume.Seed == Case.Seed &&
+                Plan->bBaseOnlyPreview == Case.bBaseOnly &&
                 Plan->SourceRecipe->BaseVolume.Character == Case.Character))
                 return Close();
 
@@ -3914,7 +4007,7 @@ bool FCLVolumePlanetEditorTest::RunTest(const FString&)
             const bool bHit = Case.bCutaway ? Native->PickSection(FVector(0,-200000,40000), FVector::YAxisVector, Hit)
                 : Native->PickGlobe(FVector(0,0,200000), -FVector::ZAxisVector, Hit);
             Test.TestTrue(TEXT("Native collision can pick the displayed geometry"), bHit);
-            if (bHit)
+            if (bHit && Case.bBaseOnly)
             {
                 if (Case.bCutaway)
                 {
@@ -3931,11 +4024,11 @@ bool FCLVolumePlanetEditorTest::RunTest(const FString&)
             const auto Tab = Editor->GetTabManager()->FindExistingLiveTab(FCLRecipeToolkit::SectionTab);
             if (Test.TestTrue(TEXT("Planet view renders"), Tab && FSlateApplication::Get().TakeScreenshot(Tab->GetContent(), Pixels, Size)))
             {
-                const FString Folder = FPaths::ProjectSavedDir() / TEXT("Verification/base-volume-natural");
+                const FString Folder = FPaths::ProjectSavedDir() / TEXT("Verification/base-volume-integration");
                 IFileManager::Get().MakeDirectory(*Folder, true);
                 TArray64<uint8> Png;
                 FImageUtils::PNGCompressImageArray(Size.X, Size.Y, Pixels, Png);
-                const FString Name = FString::Printf(TEXT("seed-%d-character-%03d-%s.png"), Case.Seed,
+                const FString Name = FString::Printf(TEXT("%s-character-%03d-%s.png"), Case.bBaseOnly ? TEXT("base") : TEXT("assembled"),
                     FMath::RoundToInt(Case.Character * 100.), Case.bCutaway ? TEXT("cutaway") : TEXT("globe"));
                 Test.TestTrue(TEXT("Planet review image saves"), FFileHelper::SaveArrayToFile(Png, *(Folder / Name)));
             }
@@ -3948,6 +4041,7 @@ bool FCLVolumePlanetEditorTest::RunTest(const FString&)
             if (FParse::Param(FCommandLine::Get(), TEXT("KeepBaseVolumeReview")))
             {
                 Editor->bGlobe = true;
+                Editor->SetBaseOnly(true);
                 auto Settings = Asset->Recipe.BaseVolume;
                 Settings.Seed = 0;
                 Settings.ApplyCharacter(.55);

@@ -326,8 +326,14 @@ void FCLSpatialCave::SamplePlanet(const FCLCompiledPlanetRecipe& P,TConstArrayVi
     TRACE_CPUPROFILER_EVENT_SCOPE(CL_PlanetFieldAfterCaves);
     // A smaller natural radius gives an upper bound on the solid/air field.
     // If the cavity already exceeds it, expensive terrain cannot affect max.
-    const bool Bounded=P.SurfaceRange.IsValid()||(P.WatershedSurface&&P.WatershedSurface->SurfaceRange.IsValid());
-    TArray<double> H,Natural;H.Init(P.MinimumHeightMeters,Positions.Num());P.SampleRadialFields(Positions,H,Natural);
+    const bool Bounded=!P.BaseVolume&&(P.SurfaceRange.IsValid()||(P.WatershedSurface&&P.WatershedSurface->SurfaceRange.IsValid()));
+    TArray<double> Natural;
+    if (Bounded)
+    {
+        TArray<double> H;
+        H.Init(P.MinimumHeightMeters, Positions.Num());
+        P.SampleRadialFields(Positions, H, Natural);
+    }
     TArray<FVector> Needed;TArray<int32> Indices;
     for(int32 I=0;I<Positions.Num();++I)if(!Bounded||Natural[I]>Fields[I]){Needed.Add(Positions[I]);Indices.Add(I);}
     if(HeightPoints)*HeightPoints=Needed.Num();

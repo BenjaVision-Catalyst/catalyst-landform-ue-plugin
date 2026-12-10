@@ -72,7 +72,7 @@ bool ACLPlanet::ApplyRecipeJson(const FString& Json, FString& Error)
         Candidate->AuthoringExtensions=RecipeAsset->AuthoringExtensions;
         Candidate->WalkingMaterial=RecipeAsset->WalkingMaterial;Candidate->WalkingFrame=RecipeAsset->WalkingFrame;Candidate->WalkingVoxelSize=RecipeAsset->WalkingVoxelSize;
     }
-    if(SamplingWindow.bEnabled || (Plan && Plan->BaseVolume))
+    if(SamplingWindow.bEnabled)
     {
         if(!Plan||!FCLScene::FromPlanet(Plan,Error))return false;
         for(TActorIterator<ACLSphericalHeightmapStamp> It(GetWorld());It;++It)
@@ -140,11 +140,6 @@ void ACLPlanet::RebuildTerrain()
     });
     for (ACLSphericalHeightmapStamp* Actor : Actors)
     {
-        if (Stamp.CompiledRecipe && Stamp.CompiledRecipe->BaseVolume)
-        {
-            RecipeStatus = TEXT("Keeping last valid terrain: base volume recipes require a planet without heightmap stamp actors");
-            return;
-        }
         Actor->SnapToSurface();
         FCLSphericalHeightmapPlacement Placement;
         if (Actor->BuildPlacement(Placement)) Stamp.Placements.Add(Placement);
@@ -200,7 +195,6 @@ void ACLPlanet::BeginPlay()
 bool ACLPlanet::SampleRadialHeights(const TArray<FVector>& LocalDirections, TArray<double>& Heights) const
 {
     Heights.Reset();
-    if (RecipeAsset && RecipeAsset->Recipe.UsesBaseVolume()) return false;
     if (!SamplingRuntime || !IsInGameThread() || LocalDirections.IsEmpty()) return false;
     FVoxelDoubleVectorBuffer Directions;
     Directions.Allocate(LocalDirections.Num());
@@ -213,7 +207,7 @@ bool ACLPlanet::SampleRadialHeights(const TArray<FVector>& LocalDirections, TArr
     FVoxelDependencyCollector Dependencies(STATIC_FNAME("CL.SampleRadialHeights"));
     const auto Surfaces = FVoxelSurfaceTypeTable::Get();
     const FVoxelQuery Query(0, FVoxelLayers::Empty(), *Surfaces, Dependencies);
-    const FVoxelFloatBuffer Result = SamplingRuntime->SampleHeights(Query, Directions);
+    const FVoxelFloatBuffer Result = SamplingRuntime->SampleExteriorHeights(Query, Directions);
     for (int32 I = 0; I < Result.Num(); ++I) Heights.Add(Result[I]);
     return true;
 }
