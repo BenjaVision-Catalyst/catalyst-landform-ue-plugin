@@ -10,6 +10,31 @@ constexpr double HighShelfStart = .16, HighShelfEnd = .43;
 constexpr double CragMaskFrequency = .65, CragMaskStart = .02, CragMaskEnd = .70;
 constexpr double CragFrequency = 4.;
 constexpr double RidgeStrengthScale = 1.65;
+constexpr double RegionalDetailStrength = .96;
+constexpr double RoughnessStart = -.28, RoughnessEnd = .39;
+constexpr double UplandStart = -.24, UplandEnd = .38;
+constexpr double CragUplandStart = -.20, CragUplandEnd = .19;
+constexpr double CragRegionStart = .28, CragRegionEnd = .72;
+
+struct FNoiseBand
+{
+    double Frequency;
+    double Weight;
+};
+
+constexpr FNoiseBand BroadBands[] = {{.8, .74}, {1.67, .19}, {3.17, .07}};
+constexpr FNoiseBand RegionBands[] = {{.84, .63}, {1.72, .37}};
+constexpr FNoiseBand RidgeBands[] = {{1., .72}, {2.04, .28}};
+constexpr FNoiseBand FineBands[] = {{4.1, .78}, {8.7, .22}};
+constexpr double RidgeStretch = 1.10;
+
+template <int32 N>
+constexpr double GradientFactor(const FNoiseBand (&Bands)[N])
+{
+    double Sum = 0.;
+    for (const auto& Band : Bands) Sum += Band.Weight * Band.Frequency;
+    return Sum;
+}
 
 struct FCharacterAnchor
 {
@@ -58,15 +83,60 @@ bool InRange(double Value, double Min, double Max)
 {
     return FMath::IsFinite(Value) && Value >= Min && Value <= Max;
 }
+
+constexpr double RampGradient(double Start, double End) { return 1.5 / (End - Start); }
+
+double BasinValue(double Broad) { return 2. * FMath::SmoothStep(BasinStart, BasinEnd, Broad) - 1.; }
+
+double ShelfValue(double Broad)
+{
+    return FMath::SmoothStep(LowShelfStart, LowShelfEnd, Broad) +
+        FMath::SmoothStep(HighShelfStart, HighShelfEnd, Broad) - 1.;
+}
+
+double RidgeValue(double Noise) { return .65 - RidgeStrengthScale * FMath::Abs(Noise); }
+
+FVector3d RotateNoise(const FVector3d& P)
+{
+    // Orthonormal transform keeps the distance bound and breaks lattice alignment.
+    return FVector3d(P.X + 2. * P.Y + 2. * P.Z, 2. * P.X + P.Y - 2. * P.Z,
+        -2. * P.X + 2. * P.Y - P.Z) / 3.;
+}
+
+FVector3d PermuteNoise(const FVector3d& P) { return FVector3d(P.Z, P.X, P.Y); }
+
+double RegionalNoiseGradient(const FCLBaseVolumeSettings& Settings, double BroadSize, double DetailSize, double WarpJacobian)
+{
+    const double Broad = GradientBound * GradientFactor(BroadBands) / BroadSize;
+    const double Roughness = GradientBound * GradientFactor(RegionBands) / BroadSize *
+        RampGradient(RoughnessStart, RoughnessEnd);
+    const double Upland = Broad * RampGradient(UplandStart, UplandEnd);
+    const double Basin = Broad * FMath::Lerp(1., 2. * RampGradient(BasinStart, BasinEnd), Settings.BasinStrength);
+    // The two shelf ramps have disjoint supports.
+    const double Shelf = Broad * FMath::Max(RampGradient(LowShelfStart, LowShelfEnd),
+        RampGradient(HighShelfStart, HighShelfEnd));
+    const double ShapedBroad = Basin + Settings.ShelfStrength *
+        (FMath::Max(0., Shelf - Basin) + 2. * .65 * Roughness);
+    const double Ridge = GradientBound * RidgeStrengthScale * RidgeStretch *
+        GradientFactor(RidgeBands) * WarpJacobian / DetailSize;
+    const double Carrier = ShapedBroad + Settings.RidgeStrength *
+        (FMath::Max(0., Ridge - ShapedBroad) + 2. * (.85 * Roughness + .70 * Upland));
+    const double CragMask = Roughness * RampGradient(CragRegionStart, CragRegionEnd) +
+        Broad * RampGradient(CragUplandStart, CragUplandEnd);
+    const double Fine = GradientBound * GradientFactor(FineBands) * WarpJacobian / DetailSize;
+    // The additive octave also tapers as the underlying field approaches either
+    // end of its range, so its remaining amplitude has gradient at most Carrier.
+    return Carrier + RegionalDetailStrength * Settings.CragStrength * (Carrier + Fine + CragMask);
+}
 }
 
 void FCLBaseVolumeSettings::ApplyCharacter(double Value)
 {
     if (!FMath::IsFinite(Value)) return;
-    ProfileVersion = 2;
+    ProfileVersion = CurrentProfileVersion;
     Character = FMath::Clamp(Value, 0., 1.);
-    BroadFeatureRadiusFraction = .53;
-    DetailFeatureRadiusFraction = .12;
+    BroadFeatureRadiusFraction = .60;
+    DetailFeatureRadiusFraction = .135;
     int32 Upper = 1;
     while (Character > CharacterAnchors[Upper].Character)
         ++Upper;
@@ -85,7 +155,7 @@ void FCLBaseVolumeSettings::ApplyCharacter(double Value)
 TSharedPtr<const FCLCompiledBaseVolume> FCLCompiledBaseVolume::Compile(
     const FCLBaseVolumeSettings& Settings, int32 PlanetSeed, double BaseRadius, double OuterRadius, FString& Error)
 {
-    if ((Settings.ProfileVersion != 1 && Settings.ProfileVersion != 2) ||
+    if (Settings.ProfileVersion < 1 || Settings.ProfileVersion > FCLBaseVolumeSettings::CurrentProfileVersion ||
         !InRange(Settings.Character, 0, 1) ||
         !InRange(Settings.BroadFeatureRadiusFraction, .005, 2) ||
         !InRange(Settings.DetailFeatureRadiusFraction, .001, Settings.BroadFeatureRadiusFraction) ||
@@ -113,7 +183,7 @@ TSharedPtr<const FCLCompiledBaseVolume> FCLCompiledBaseVolume::Compile(
     Volume->BroadSize = Settings.BroadFeatureRadiusFraction * BaseRadius;
     Volume->DetailSize = Settings.DetailFeatureRadiusFraction * BaseRadius;
     Volume->Seed = Hash(uint32(PlanetSeed)) ^ Hash(uint32(Settings.Seed) + 0x9e3779b9U);
-    Volume->bShapeProgression = Settings.ProfileVersion == 2;
+    Volume->ProfileVersion = Settings.ProfileVersion;
     Volume->BasinStrength = Settings.BasinStrength;
     Volume->RidgeStrength = Settings.RidgeStrength;
     Volume->ShelfStrength = Settings.ShelfStrength;
@@ -125,7 +195,9 @@ TSharedPtr<const FCLCompiledBaseVolume> FCLCompiledBaseVolume::Compile(
     const double WarpJacobian = 1. + UE_DOUBLE_SQRT_3 * GradientBound * Volume->Warp / Volume->BroadSize;
     double NoiseGradient = GradientBound *
         ((1. - DetailWeight) / Volume->BroadSize + DetailWeight * WarpJacobian / Volume->DetailSize);
-    if (Volume->bShapeProgression)
+    if (Volume->ProfileVersion == 3)
+        NoiseGradient = RegionalNoiseGradient(Settings, Volume->BroadSize, Volume->DetailSize, WarpJacobian);
+    else if (Volume->ProfileVersion == 2)
     {
         const double BroadGradient = GradientBound / Volume->BroadSize;
         const double BasinGradient = FMath::Lerp(1., 3. / (BasinEnd - BasinStart), Settings.BasinStrength);
@@ -155,15 +227,11 @@ FVector3d FCLCompiledBaseVolume::WarpPosition(const FVector3d& Position, const F
 double FCLCompiledBaseVolume::SampleLandforms(const FVector3d& Position, const FVector3d& BroadPosition) const
 {
     const double Broad = ValueNoise(BroadPosition, Seed);
-    const double Basin = 2. * FMath::SmoothStep(BasinStart, BasinEnd, Broad) - 1.;
-    const double Shelf = FMath::SmoothStep(LowShelfStart, LowShelfEnd, Broad) +
-        FMath::SmoothStep(HighShelfStart, HighShelfEnd, Broad) - 1.;
-    double Terrain = FMath::Lerp(FMath::Lerp(Broad, Basin, BasinStrength), Shelf, ShelfStrength);
+    double Terrain = FMath::Lerp(FMath::Lerp(Broad, BasinValue(Broad), BasinStrength), ShelfValue(Broad), ShelfStrength);
     if (RidgeStrength > 0.)
     {
         const double RidgeNoise = ValueNoise(Position / DetailSize, Seed ^ 0x68e31da4U);
-        const double Ridge = .65 - RidgeStrengthScale * FMath::Abs(RidgeNoise);
-        Terrain = FMath::Lerp(Terrain, Ridge, RidgeStrength);
+        Terrain = FMath::Lerp(Terrain, RidgeValue(RidgeNoise), RidgeStrength);
     }
     if (CragStrength > 0.)
     {
@@ -179,6 +247,50 @@ double FCLCompiledBaseVolume::SampleLandforms(const FVector3d& Position, const F
     return Terrain;
 }
 
+double FCLCompiledBaseVolume::SampleRegionalLandforms(const FVector3d& Position, const FVector3d& BroadPosition) const
+{
+    const FVector3d BroadPoint = RotateNoise(BroadPosition);
+    const FVector3d Alternate = PermuteNoise(BroadPoint);
+    const double Broad =
+        BroadBands[0].Weight * ValueNoise(BroadPoint * BroadBands[0].Frequency, Seed) +
+        BroadBands[1].Weight * ValueNoise(Alternate * BroadBands[1].Frequency, Seed ^ 0x41c64e6dU) +
+        BroadBands[2].Weight * ValueNoise(BroadPoint * BroadBands[2].Frequency, Seed ^ 0x27d4eb2fU);
+    const double Basin = FMath::Lerp(Broad, BasinValue(Broad), BasinStrength);
+    if (RidgeStrength == 0. && ShelfStrength == 0. && CragStrength == 0.) return Basin;
+
+    const double Region =
+        RegionBands[0].Weight * ValueNoise(Alternate * RegionBands[0].Frequency, Seed ^ 0x9e3779b9U) +
+        RegionBands[1].Weight * ValueNoise(BroadPoint * RegionBands[1].Frequency, Seed ^ 0x85ebca6bU);
+    const double Roughness = FMath::SmoothStep(RoughnessStart, RoughnessEnd, Region);
+    const double Upland = FMath::SmoothStep(UplandStart, UplandEnd, Broad);
+    const double RidgeWeight = RidgeStrength * (.15 + .85 * Roughness) * (.30 + .70 * Upland);
+    const double CragMask = FMath::SmoothStep(CragRegionStart, CragRegionEnd, Roughness) *
+        FMath::SmoothStep(CragUplandStart, CragUplandEnd, Broad);
+    const double CragAmount = RegionalDetailStrength * CragStrength * CragMask;
+    double Terrain = FMath::Lerp(Basin, ShelfValue(Broad), ShelfStrength * (.35 + .65 * Roughness));
+    if (RidgeWeight == 0. && CragAmount == 0.) return Terrain;
+
+    const FVector3d Detail = RotateNoise(WarpPosition(Position, BroadPoint) / DetailSize);
+    if (RidgeWeight > 0.)
+    {
+        const FVector3d Stretched(.42 * Detail.X, RidgeStretch * Detail.Y, .72 * Detail.Z);
+        const double Ridge =
+            RidgeBands[0].Weight * RidgeValue(ValueNoise(Stretched * RidgeBands[0].Frequency, Seed ^ 0x68e31da4U)) +
+            RidgeBands[1].Weight * RidgeValue(ValueNoise(PermuteNoise(Stretched) * RidgeBands[1].Frequency, Seed ^ 0x02e5be93U));
+        Terrain = FMath::Lerp(Terrain, Ridge, RidgeWeight);
+    }
+    if (CragAmount > 0.)
+    {
+        const double Fine =
+            FineBands[0].Weight * ValueNoise(Detail * FineBands[0].Frequency, Seed ^ 0x6a09e667U) +
+            FineBands[1].Weight * ValueNoise(PermuteNoise(Detail) * FineBands[1].Frequency, Seed ^ 0xbb67ae85U);
+        // Retain the broad relief beneath the detail. Taper its remaining range
+        // so the final noise stays in [-1, 1] without clipping the terrain.
+        Terrain += CragAmount * (1. - FMath::Abs(Terrain)) * Fine;
+    }
+    return Terrain;
+}
+
 double FCLCompiledBaseVolume::Sample(const FVector3d& PositionMeters) const
 {
     const double Sphere = PositionMeters.Length() - Radius;
@@ -189,8 +301,13 @@ double FCLCompiledBaseVolume::Sample(const FVector3d& PositionMeters) const
         return Sphere < 0. ? -ShellDistance : ShellDistance;
 
     const FVector3d Broad = PositionMeters / BroadSize;
-    const double Noise = bShapeProgression ? SampleLandforms(PositionMeters, Broad) :
-        FMath::Lerp(ValueNoise(Broad, Seed),
+    double Noise;
+    if (ProfileVersion == 3)
+        Noise = SampleRegionalLandforms(PositionMeters, Broad);
+    else if (ProfileVersion == 2)
+        Noise = SampleLandforms(PositionMeters, Broad);
+    else
+        Noise = FMath::Lerp(ValueNoise(Broad, Seed),
             ValueNoise(WarpPosition(PositionMeters, Broad) / DetailSize, Seed ^ 0x68e31da4U), DetailWeight);
     const double Field = Sphere - Noise * Relief;
     const double Bound = FMath::Max(FMath::Abs(Field) * InverseGradientBound, ShellDistance);

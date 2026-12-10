@@ -1163,7 +1163,7 @@ public:
                 Name == GET_MEMBER_NAME_CHECKED(FCLBaseVolumeSettings, RidgeStrength) ||
                 Name == GET_MEMBER_NAME_CHECKED(FCLBaseVolumeSettings, ShelfStrength) ||
                 Name == GET_MEMBER_NAME_CHECKED(FCLBaseVolumeSettings, CragStrength))
-                Draft.ProfileVersion = 2;
+                Draft.ProfileVersion = FCLBaseVolumeSettings::CurrentProfileVersion;
             if (!CommitVolume(Draft)) Draft = RecipeAsset()->Recipe.BaseVolume;
             return;
         }
@@ -3725,34 +3725,54 @@ bool FCLVolumePlanetEditorTest::RunTest(const FString&)
     Strong.BaseVolume.ApplyCharacter(1);
     const auto StrongPlan = FCLPlanetCompiler::Compile(Strong, Error);
     if (!TestTrue(TEXT("The strong anchor compiles"), StrongPlan && StrongPlan->BaseVolume)) return false;
-    int32 MultiCrossingRays = 0;
-    int32 SingleCrossingRays = 0;
+    const int32 Seeds[] = {0, 817, 529};
     constexpr int32 RayCount = 512;
-    for (int32 Index = 0; Index < RayCount; ++Index)
+    const auto CountCrossings = [&](const FCLCompiledBaseVolume& Volume)
     {
-        const double Z = 1. - 2. * (Index + .5) / RayCount;
-        const double Angle = 2.399963229728653 * Index;
-        const double XY = FMath::Sqrt(1. - Z * Z);
-        const FVector Direction(FMath::Cos(Angle) * XY, FMath::Sin(Angle) * XY, Z);
-        bool WasSolid = true;
-        int32 Crossings = 0;
-        for (double Radius = 625.; Radius <= 875.; Radius += 1.)
+        FIntPoint Counts(0, 0);
+        for (int32 Index = 0; Index < RayCount; ++Index)
         {
-            const bool Solid = StrongPlan->BaseVolume->Sample(Direction * Radius) < 0.;
-            Crossings += int32(Solid != WasSolid);
-            WasSolid = Solid;
+            const double Z = 1. - 2. * (Index + .5) / RayCount;
+            const double Angle = 2.399963229728653 * Index;
+            const double XY = FMath::Sqrt(1. - Z * Z);
+            const FVector Direction(FMath::Cos(Angle) * XY, FMath::Sin(Angle) * XY, Z);
+            bool WasSolid = true;
+            int32 Crossings = 0;
+            for (double Radius = 625.; Radius <= 875.; Radius += 1.)
+            {
+                const bool Solid = Volume.Sample(Direction * Radius) < 0.;
+                Crossings += int32(Solid != WasSolid);
+                WasSolid = Solid;
+            }
+            Counts.X += int32(Crossings == 1);
+            Counts.Y += int32(Crossings >= 3);
         }
-        MultiCrossingRays += int32(Crossings >= 3);
-        SingleCrossingRays += int32(Crossings == 1);
+        return Counts;
+    };
+    for (int32 Seed : Seeds)
+    {
+        auto Recipe = Strong;
+        Recipe.BaseVolume.Seed = Seed;
+        const auto Plan = FCLPlanetCompiler::Compile(Recipe, Error);
+        if (!TestTrue(TEXT("The seeded crag field compiles"), Plan && Plan->BaseVolume)) return false;
+        const FIntPoint Regional = CountCrossings(*Plan->BaseVolume);
+
+        Recipe.BaseVolume.ProfileVersion = 2;
+        Recipe.BaseVolume.BroadFeatureRadiusFraction = .53;
+        Recipe.BaseVolume.DetailFeatureRadiusFraction = .12;
+        const auto Older = FCLPlanetCompiler::Compile(Recipe, Error);
+        if (!TestTrue(TEXT("The preceding Character profile still compiles"), Older && Older->BaseVolume)) return false;
+        const FIntPoint Previous = CountCrossings(*Older->BaseVolume);
+
+        AddInfo(FString::Printf(TEXT("Seed %d at Character 100: %d regional vs %d preceding multi-crossing rays of %d"),
+            Seed, Regional.Y, Previous.Y, RayCount));
+        TestTrue(TEXT("The base volume retains localized overhangs"), Regional.Y > 0);
+        TestTrue(TEXT("Most rays cross one exterior surface"), Regional.X > .94 * RayCount);
+        TestTrue(TEXT("Regional terrain produces fewer multi-crossing rays"), Regional.Y < Previous.Y);
     }
-    AddInfo(FString::Printf(TEXT("Maximum Character: %d multi-crossing, %d single-crossing rays"),
-        MultiCrossingRays, SingleCrossingRays));
-    TestTrue(TEXT("Crag regions retain volumetric overhangs"), MultiCrossingRays > 0);
-    TestTrue(TEXT("Most of the body retains a single exterior crossing"), SingleCrossingRays > .8 * RayCount);
     TestFalse(TEXT("The multi-crossing fixture has no separate cave generator"), Strong.Caves.bEnabled);
 
     const FVector Probe = FVector(-.11, -.21, .97).GetSafeNormal() * 760.;
-    const int32 Seeds[] = {0, 817, 529};
     const double Anchors[] = {0., .15, .35, .55, .75, 1.};
     for (const double Character : Anchors)
     {
@@ -3911,7 +3931,7 @@ bool FCLVolumePlanetEditorTest::RunTest(const FString&)
             const auto Tab = Editor->GetTabManager()->FindExistingLiveTab(FCLRecipeToolkit::SectionTab);
             if (Test.TestTrue(TEXT("Planet view renders"), Tab && FSlateApplication::Get().TakeScreenshot(Tab->GetContent(), Pixels, Size)))
             {
-                const FString Folder = FPaths::ProjectSavedDir() / TEXT("Verification/base-volume-character");
+                const FString Folder = FPaths::ProjectSavedDir() / TEXT("Verification/base-volume-natural");
                 IFileManager::Get().MakeDirectory(*Folder, true);
                 TArray64<uint8> Png;
                 FImageUtils::PNGCompressImageArray(Size.X, Size.Y, Pixels, Png);

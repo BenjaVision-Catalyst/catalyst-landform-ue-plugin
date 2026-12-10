@@ -9,6 +9,8 @@ struct CATALYSTLANDFORM_API FCLBaseVolumeSettings
 {
     GENERATED_BODY()
 
+    static constexpr int32 CurrentProfileVersion = 3;
+
     // Old volume recipes omit this field and retain their original evaluator.
     UPROPERTY()
     int32 ProfileVersion = 1;
@@ -59,6 +61,7 @@ public:
 private:
     FVector3d WarpPosition(const FVector3d& Position, const FVector3d& BroadPosition) const;
     double SampleLandforms(const FVector3d& Position, const FVector3d& BroadPosition) const;
+    double SampleRegionalLandforms(const FVector3d& Position, const FVector3d& BroadPosition) const;
 
     double Radius = 0;
     double Relief = 0;
@@ -70,6 +73,6 @@ private:
     double RidgeStrength = 0;
     double ShelfStrength = 0;
     double CragStrength = 0;
-    bool bShapeProgression = false;
+    int32 ProfileVersion = 1;
     uint32 Seed = 0;
 };
