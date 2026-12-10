@@ -788,8 +788,13 @@ TSharedPtr<const FCLCompiledPlanetRecipe> FCLPlanetCompiler::Compile(const FCLPl
     if(Recipe.SchemaVersion<17||Recipe.Coordinates!=ECLTerrainCoordinates::SphericalSurface)return RetainInput(Raw);
     const bool TectonicShape=Raw->Tectonics&&Raw->Tectonics->HasEffect();
     const bool RegionalShape=Recipe.RegionGeneration.bEnabled&&(Recipe.RegionGeneration.AlgorithmVersion<3||Recipe.RegionGeneration.Palette.ContainsByPredicate([](const auto& P){return P.bEnabled&&!P.Suitability.Province.bPlaceholder&&P.NoiseLayers.ContainsByPredicate([](const auto& L){return L.bEnabled;});}));
-    const bool HasShape=(Raw->Continents&&Raw->Continents->HasEffect())||TectonicShape||!Recipe.NoiseLayers.IsEmpty()||!Recipe.BaseStructure.IsEmpty()||!Recipe.TerrainRegions.IsEmpty()||RegionalShape;
-    if(!HasShape)return RetainInput(Raw); // A newly created, empty planet is a perfect sphere.
+    const auto HasEnabledLayer = [](const auto& Layers)
+    {
+        return Layers.ContainsByPredicate([](const auto& Layer){ return Layer.bEnabled; });
+    };
+    const bool HasShape = (Raw->Continents && Raw->Continents->HasEffect()) || TectonicShape || RegionalShape ||
+        HasEnabledLayer(Recipe.NoiseLayers) || HasEnabledLayer(Recipe.BaseStructure) || HasEnabledLayer(Recipe.TerrainRegions);
+    if (!HasShape) return RetainInput(Raw);
     const auto* Low=Raw->Guides.FindByPredicate([](const auto& G){return G.Name==TEXT("SurfaceMin");});
     const auto* High=Raw->Guides.FindByPredicate([](const auto& G){return G.Name==TEXT("SurfaceMax");});
     if(!Low||!High){Error=TEXT("Planet surface generation requires SurfaceMin and SurfaceMax");return nullptr;}
@@ -1174,27 +1179,6 @@ void FCLPlanetRecipe::MigrateLegacyBaseVolume()
     if (SchemaVersion != LegacyVolumeSchema) return;
     SchemaVersion = 17;
     bUseBaseVolume = true;
-}
-
-TSharedPtr<const FCLCompiledPlanetRecipe> FCLPlanetCompiler::CompileBasePreview(FCLPlanetRecipe Recipe, FString& Error)
-{
-    if (!Recipe.bUseBaseVolume || Recipe.Coordinates != ECLTerrainCoordinates::SphericalSurface ||
-        Recipe.MeasuredTerrain.IsActive())
-        return nullptr;
-
-    auto Plan = MakeShared<FCLCompiledPlanetRecipe>();
-    Plan->RadiusMeters = Recipe.RadiusMeters;
-    Plan->Coordinates = Recipe.Coordinates;
-    const double BaseRadius = Recipe.RadiusMeters * Recipe.BaseSurfaceNormalized;
-    Plan->BaseVolume = FCLCompiledBaseVolume::Compile(Recipe.BaseVolume, Recipe.Seed, BaseRadius, Recipe.RadiusMeters, Error);
-    if (!Plan->BaseVolume) return nullptr;
-    Plan->BaseHeightMeters = BaseRadius - Recipe.RadiusMeters;
-    const double Relief = Plan->BaseVolume->OuterSolidRadius() - BaseRadius;
-    Plan->MinimumHeightMeters = Plan->BaseHeightMeters - Relief;
-    Plan->MaximumHeightMeters = Plan->BaseHeightMeters + Relief;
-    Plan->bBaseOnlyPreview = true;
-    Plan->SourceRecipe = MakeShared<const FCLPlanetRecipe>(MoveTemp(Recipe));
-    return Plan;
 }
 
 FCLPlanetRecipe FCLPlanetCompiler::TectonicBase()

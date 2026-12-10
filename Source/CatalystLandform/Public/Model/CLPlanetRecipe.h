@@ -324,7 +324,6 @@ struct CATALYSTLANDFORM_API FCLCompiledPlanetRecipe
     TSharedPtr<const FCLCompiledMaterialLayers> MaterialLayers;
     TSharedPtr<const FCLCompiledVolumes> Volumes;
     TSharedPtr<const FCLCompiledBaseVolume> BaseVolume;
-    bool bBaseOnlyPreview = false;
     double SampleVolumeField(const FVector& Position, double LayerHeight) const;
     void ResolveExteriorHeights(TConstArrayView<FVector> Directions, TArrayView<double> Heights) const;
     void SampleExteriorHeightsMeters(TConstArrayView<FVector> Directions, TArray<double>& Heights) const;
@@ -371,7 +370,6 @@ public:
     static TSharedPtr<const FCLCompiledPlanetRecipe> CompileUnmapped(const FCLPlanetRecipe& Recipe,FString& Error,UCLStampLibraryAsset* StampLibrary,const FBox2D* LocalRegion,int32 SurfacePatch,UCLSurfaceLibraryAsset* SurfaceLibraryOverride=nullptr);
     static FCLPlanetRecipe RollingPlains();
     static FCLPlanetRecipe BasePlanet();
-    static TSharedPtr<const FCLCompiledPlanetRecipe> CompileBasePreview(FCLPlanetRecipe Recipe, FString& Error);
     static FCLPlanetRecipe TectonicBase();
     static FCLPlanetRecipe ContinentalBase();
     /** Validate operation syntax without requiring a planet's guide values. */

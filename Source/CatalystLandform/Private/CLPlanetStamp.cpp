@@ -145,9 +145,6 @@ bool FCLPlanetStampRuntime::Initialize(FVoxelDependencyCollector& Dependencies)
             if (!Scene) return false;
         }
         if((RecipePlan->MaterialLayers||RecipePlan->Volumes||(RecipePlan->Caves&&RecipePlan->Caves->Cutters)||Stamp.Window.bEnabled)&&!Scene)return false; // Shared body-space composition requires a whole-body scene.
-        if (RecipePlan->bBaseOnlyPreview && Stamp.bSectionPreview &&
-            (!FMath::IsFinite(Stamp.SectionPlaneMeters) || FMath::Abs(Stamp.SectionPlaneMeters) > Stamp.SectionWidthMeters * .4))
-            return false;
     }
     if(Stamp.bCaveInspectionPreview&&Stamp.CaveInspectionDomain.IsValid())
     {
@@ -176,13 +173,7 @@ FVoxelBox FCLPlanetStampRuntime::GetLocalBounds() const
     if(Stamp.bSectionPreview)
     {
         const double H=Stamp.SectionWidthMeters*50.;
-        const double MinY=RecipePlan&&RecipePlan->bBaseOnlyPreview?Stamp.SectionPlaneMeters*100.:-H;
-        return FVoxelBox(FVector(-H,MinY,0),FVector(H,H,Extent));
-    }
-    if (RecipePlan && RecipePlan->bBaseOnlyPreview)
-    {
-        const double SolidExtent = RecipePlan->BaseVolume->OuterSolidRadius() * 100.;
-        return FVoxelBox(-SolidExtent, SolidExtent);
+        return FVoxelBox(FVector(-H,-H,0),FVector(H,H,Extent));
     }
     return FVoxelBox(-Extent,Extent);
 }
@@ -254,28 +245,6 @@ void FCLPlanetStampRuntime::ApplySources(const FVoxelQuery& Query, const FVoxelD
 
 FVoxelFloatBuffer FCLPlanetStampRuntime::SampleDistances(const FVoxelQuery& Query, const FVoxelDoubleVectorBuffer& Positions) const
 {
-    if (Stamp.bSectionPreview && RecipePlan && RecipePlan->bBaseOnlyPreview)
-    {
-        const double HalfWidth = Stamp.SectionWidthMeters * 50.;
-        const double Front = Stamp.SectionPlaneMeters * 100.;
-        const FVector Centre(0, (Front + HalfWidth) * .5, Extent * .5);
-        FVoxelDoubleVectorBuffer ClipPositions;
-        ClipPositions.Allocate(Positions.Num());
-        for (int32 Index = 0; Index < Positions.Num(); ++Index)
-            ClipPositions.Set(Index, Positions[Index] - Centre);
-
-        FVoxelCubeShape Clip;
-        Clip.Size = FVector(HalfWidth * 2., HalfWidth - Front, Extent);
-        FVoxelFloatBuffer Distances;
-        Distances.Allocate(Positions.Num());
-        Clip.Sample(Distances.View(), ClipPositions);
-        for (int32 Index = 0; Index < Positions.Num(); ++Index)
-        {
-            const float FieldCm = RecipePlan->BaseVolume->Sample(Positions[Index] * .01) * 100.;
-            Distances.Set(Index, FMath::Max(Distances[Index], FieldCm));
-        }
-        return Distances;
-    }
     if(Stamp.bSectionPreview)
     {
         FVoxelFloatBuffer Distances;Distances.Allocate(Positions.Num());
@@ -364,7 +333,7 @@ void FCLPlanetStampRuntime::Apply(const FVoxelVolumeSparseQuery& Query, const FV
     if(Scene&&(Surfaces||Rock))
     {
         TArray<FVector3d> Body;Body.Reserve(Positions.Num());
-        for(int32 I=0;I<Positions.Num();++I){const FVector P=SamplingFrame.NativeToBodyMeters(Positions[I]);Body.Add(Stamp.bSectionPreview&&!RecipePlan->bBaseOnlyPreview?SectionToBodyMeters(P,Stamp.SectionReferenceRadiusMeters):P);}
+        for(int32 I=0;I<Positions.Num();++I){const FVector P=SamplingFrame.NativeToBodyMeters(Positions[I]);Body.Add(Stamp.bSectionPreview?SectionToBodyMeters(P,Stamp.SectionReferenceRadiusMeters):P);}
         FString Error;const bool Sampled=Scene->SampleMaterials({Body},Materials,Error,Surfaces);checkf(Sampled,TEXT("Material composition failed: %s"),*Error);if(!Sampled)return;
     }
     if(Surfaces)FVoxelStampUtilities::ApplySurfaceTypes(Query,Scene?NativeMaterialTypes(Materials,*RecipePlan->Surfaces):SampleSurfaceTypes(Query.Query,Positions),Alphas);
@@ -374,7 +343,7 @@ void FCLPlanetStampRuntime::Apply(const FVoxelVolumeSparseQuery& Query, const FV
         FVoxelLinearColorBuffer Values;Values.Allocate(Positions.Num());
         for(int32 I=0;I<Positions.Num();++I)
         {
-            FVector P=SamplingFrame.NativeToBodyMeters(Positions[I]);if(Stamp.bSectionPreview&&!RecipePlan->bBaseOnlyPreview)P=SectionToBodyMeters(P,Stamp.SectionReferenceRadiusMeters);
+            FVector P=SamplingFrame.NativeToBodyMeters(Positions[I]);if(Stamp.bSectionPreview)P=SectionToBodyMeters(P,Stamp.SectionReferenceRadiusMeters);
             Values.Set(I,Scene?Materials[I].Properties:RecipePlan->Rock->Properties(RecipePlan->RockPositionMeters(P)));
         }
         RockMetadata.IndirectBlend(Query.Indirection,Values,Alphas,Query.IndirectMetadata.FindChecked(RockMetadata));
@@ -388,7 +357,7 @@ FVoxelSurfaceTypeBlendBuffer FCLPlanetStampRuntime::SampleSurfaceTypes(const FVo
     if (Scene)
     {
         TArray<FVector3d> Body;Body.Reserve(Positions.Num());
-        for(int32 I=0;I<Positions.Num();++I){const FVector P=SamplingFrame.NativeToBodyMeters(Positions[I]);Body.Add(Stamp.bSectionPreview&&!RecipePlan->bBaseOnlyPreview?SectionToBodyMeters(P,Stamp.SectionReferenceRadiusMeters):P);}
+        for(int32 I=0;I<Positions.Num();++I){const FVector P=SamplingFrame.NativeToBodyMeters(Positions[I]);Body.Add(Stamp.bSectionPreview?SectionToBodyMeters(P,Stamp.SectionReferenceRadiusMeters):P);}
         TArray<FCLMaterialSample> Samples;FString Error;
         const bool Sampled=Scene->SampleMaterials({Body},Samples,Error);checkf(Sampled,TEXT("Compiled material query failed: %s"),*Error);if(!Sampled)return Out;
         return NativeMaterialTypes(Samples,*RecipePlan->Surfaces);

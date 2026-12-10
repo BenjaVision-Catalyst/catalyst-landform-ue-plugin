@@ -274,7 +274,6 @@ public:
     void UpdateGlobeGrid()
     {
         if(!Plan||(GridRecipe&&GridRecipe==Plan->SourceRecipe))return;GridRecipe=Plan->SourceRecipe;GeographicLines.Reset();
-        if (Plan->bBaseOnlyPreview) return;
         TArray<FVector> D;
         auto Point=[](double Lat,double Lon){const double P=FMath::DegreesToRadians(Lat),A=FMath::DegreesToRadians(Lon);return FVector(FMath::Cos(P)*FMath::Cos(A),FMath::Cos(P)*FMath::Sin(A),FMath::Sin(P));};
         for(int32 Lat=-60;Lat<=60;Lat+=30){auto& L=GeographicLines.AddDefaulted_GetRef();L.Major=Lat==0;for(int32 Lon=0;Lon<=360;++Lon)D.Add(Point(Lat,Lon));L.Points.SetNum(361);}
@@ -318,10 +317,9 @@ public:
     void UpdatePlacementOverlay()
     {
         Outlines.Reset();
-        const bool CanPlace = Plan && !Plan->bBaseOnlyPreview;
-        ShowWidget(CanPlace && SelectedTarget()!=nullptr && !(bInspectRegions && Plan->GeneratedRegions));
+        ShowWidget(Plan && SelectedTarget()!=nullptr && !(bInspectRegions && Plan->GeneratedRegions));
         if(Viewport)Viewport->InvalidateHitProxy();
-        if(!CanPlace)return;
+        if(!Plan)return;
         TArray<FVector> Directions;TArray<int32> Centres;
         for(const auto& Original:Targets)
         {
@@ -438,7 +436,7 @@ public:
 #if WITH_DEV_AUTOMATION_TESTS
         SurfaceReady|=bReferenceFixture; // Explicit isolated mesh oracle, never a production fallback.
 #endif
-        if(!Plan||Plan->bBaseOnlyPreview||!BuilderOverlay||!SurfaceReady)return;const double Scale=100000/Plan->RadiusMeters;
+        if(!Plan||!BuilderOverlay||!SurfaceReady)return;const double Scale=100000/Plan->RadiusMeters;
         for(int32 I=0;I<FMath::Min(16384,BuilderOverlay->Segments.Num());++I)
         {
             const auto& L=BuilderOverlay->Segments[I];const FVector A=L.A*Scale,B=L.B*Scale,Mid=(A+B)*.5;
@@ -666,7 +664,7 @@ public:
     }
     bool PlayerMarkerPosition(FVector2D& Pixel,bool* Back=nullptr)const
     {
-        if(!bPlayerLocationVisible||!Plan||Plan->bBaseOnlyPreview||!bHasProjection)return false;
+        if(!bPlayerLocationVisible||!Plan||!bHasProjection)return false;
         TArray<double> Height;
         Plan->SampleExteriorHeightsMeters(MakeArrayView(&WalkDirection, 1), Height);
         const FVector P=WalkDirection*((Plan->RadiusMeters+Height[0])/Plan->RadiusMeters*100000);
@@ -681,7 +679,7 @@ public:
     virtual void Draw(FViewport* V,FCanvas* Canvas)override
     {
         FEditorViewportClient::Draw(V,Canvas);
-        if(BuilderOverlay&&Plan&&!Plan->bBaseOnlyPreview&&NativePreview&&NativePreview->PublishedPlan()==Plan)
+        if(BuilderOverlay&&Plan&&NativePreview&&NativePreview->PublishedPlan()==Plan)
         {
             TArray<FVector2D> Used;
             for(int32 I=0;I<FMath::Min(32,BuilderOverlay->Labels.Num());++I)
@@ -853,7 +851,7 @@ void SCLPlanetPreview::UpdateOcean()
 {
     if(!Client||!Ocean)return;
     const auto* Guide=Client->Guides.Guides.FindByPredicate([](const auto& G){return G.Name==TEXT("OceanHeight");});
-    const bool Show=bOceanVisible&&!(Client->Plan&&Client->Plan->bBaseOnlyPreview)&&!Client->bWatershedOverlay&&Guide&&FMath::IsFinite(Guide->NormalizedHeight)&&Guide->NormalizedHeight>0&&Guide->NormalizedHeight<=1;
+    const bool Show=bOceanVisible&&!Client->bWatershedOverlay&&Guide&&FMath::IsFinite(Guide->NormalizedHeight)&&Guide->NormalizedHeight>0&&Guide->NormalizedHeight<=1;
     Ocean->SetVisibility(Show);
     if(Show)Ocean->SetWorldScale3D(FVector(Guide->NormalizedHeight*FCLPlanetNavigation::Radius/50.));
     Client->Invalidate();
@@ -869,7 +867,7 @@ void SCLPlanetPreview::Pump()
 void SCLPlanetPreview::Tick(const FGeometry& G,double T,float D)
 {
     SEditorViewport::Tick(G,T,D);Pump();UpdateBuilderPoints();UpdateGeographicOverlay();
-    if(BuilderMesh)BuilderMesh->SetVisibility(Client&&Client->Plan&&!Client->Plan->bBaseOnlyPreview&&Client->BuilderOverlay&&!Client->BuilderOverlay->MeshIndices.IsEmpty()&&NativePreview&&NativePreview->PublishedPlan()==Client->Plan);
+    if(BuilderMesh)BuilderMesh->SetVisibility(Client&&Client->BuilderOverlay&&!Client->BuilderOverlay->MeshIndices.IsEmpty()&&NativePreview&&NativePreview->PublishedPlan()==Client->Plan);
     // The globe is covered during walking; do not recapture its lighting every
     // frame alongside the active game viewport. Resume normal preview on return.
     if(!GEditor||!GEditor->PlayWorld)Scene->UpdateCaptureContents();
@@ -2393,7 +2391,7 @@ void SCLPlanetPreview::UpdateBuilderPoints(bool Force)
 #if WITH_DEV_AUTOMATION_TESTS
     Ready|=Client->bReferenceFixture;
 #endif
-    const auto O=Client->Plan&&Client->Plan->bBaseOnlyPreview?nullptr:Client->BuilderOverlay;const auto* V=Client->Viewport;
+    const auto O=Client->BuilderOverlay;const auto* V=Client->Viewport;
     const bool Visible=Ready&&Client->Plan&&O&&O->PointSizePixels>0&&!O->BodyMeters.IsEmpty()&&V;
     BuilderPoints->SetVisibility(Visible);if(!Visible)return;
     const FVector Eye=Client->GetViewLocation();const FRotator Rotation=Client->GetViewRotation();const FIntPoint Size=V->GetSizeXY();

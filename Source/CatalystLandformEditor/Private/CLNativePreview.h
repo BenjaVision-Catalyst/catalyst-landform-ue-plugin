@@ -17,7 +17,7 @@ public:
     explicit FCLNativePreview(bool InspectCaves=false,FGuid Network={}):CaveInspection(InspectCaves),CaveDomain(Network){}
     ~FCLNativePreview();
     void SetVisible(bool Visible);
-    bool Start(UWorld&,TSharedPtr<const FCLCompiledPlanetRecipe>,bool Section,double Width,FString&,bool Draft=false,double SectionPlane=0);
+    bool Start(UWorld&,TSharedPtr<const FCLCompiledPlanetRecipe>,bool Section,double Width,FString&,bool Draft=false);
     void Reset();
     bool Poll(bool Grid=false);
     bool IsUpdating() const;
@@ -60,7 +60,7 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
     bool MaterialCoordinatesEnabled=true;
 #endif
-    double Width=500,PendingWidth=500,PendingSectionPlane=0;
+    double Width=500,PendingWidth=500;
     uint32 PublishedHash=0;
     mutable FBuffers Last;
     mutable uint32 InspectionHash=0;

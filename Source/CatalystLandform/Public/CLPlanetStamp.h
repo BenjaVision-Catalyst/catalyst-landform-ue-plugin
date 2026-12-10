@@ -59,7 +59,6 @@ struct CATALYSTLANDFORM_API FCLPlanetStamp final : public FVoxelVolumeStamp
     UPROPERTY() FGuid CaveInspectionDomain;
     UPROPERTY() double SectionWidthMeters=500;
     UPROPERTY() double SectionReferenceRadiusMeters=1;
-    UPROPERTY() double SectionPlaneMeters=0;
 };
 
 USTRUCT()

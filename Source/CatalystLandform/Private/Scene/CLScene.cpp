@@ -44,7 +44,7 @@ bool FCLScene::IsHeightOnly() const { return !RadialPlan->BaseVolume&&!RadialPla
 
 FBox3d FCLScene::SolidBoundsMeters() const
 {
-    const double Extent = RadialPlan->bBaseOnlyPreview ? RadialPlan->BaseVolume->OuterSolidRadius() : OuterRadiusMeters();
+    const double Extent = OuterRadiusMeters();
     return FBox3d(FVector3d(-Extent), FVector3d(Extent));
 }
 
@@ -69,8 +69,7 @@ bool FCLScene::SampleShape(const FCLSceneQuery& Query, TArray<FCLSceneShapeSampl
         {RadialPlan->Caves->Spatial->SamplePlanet(*RadialPlan,Positions,Fields);Heights.Init(0,Count);}
         else
         {
-            if (RadialPlan->bBaseOnlyPreview) Heights.Init(RadialPlan->BaseHeightMeters, Count);
-            else RadialPlan->SampleHeightsMeters(Positions, Heights);
+            RadialPlan->SampleHeightsMeters(Positions, Heights);
             RadialPlan->SampleRadialFields(Positions, Heights, Fields);
         }
         for (int32 I = 0; I < Count; ++I)

@@ -21,10 +21,8 @@ and crags. Reseed changes the arrangement. The advanced controls tune scale,
 relief, warp and the strength of each form. Existing procedural recipes can
 switch generators with **Use base volume**.
 
-Use **Preview → Base only** to inspect the raw volume on the globe or in
-cross-section. **Cutaway offset (m)** moves the Cartesian cut plane. Click the
-cut face to inspect the body-space coordinates and signed field. Turn Base only
-off to see the assembled terrain again. This switch is local to the editor view.
+To inspect the base on its own, turn off the other layers with their existing
+controls. The globe and cross-section show the enabled layers in the planet recipe.
 
 ## Install from source
 
