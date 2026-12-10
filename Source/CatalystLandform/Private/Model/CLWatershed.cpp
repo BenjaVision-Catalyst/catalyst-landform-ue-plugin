@@ -35,7 +35,7 @@ struct FQueue {double Value=0;int32 Id=0;};
 struct FQueueLess {bool operator()(const FQueue& A,const FQueue& B)const{return A.Value==B.Value?A.Id<B.Id:A.Value<B.Value;}};
 double Arc(const FVector& A,const FVector& B){return FMath::Acos(FMath::Clamp(FVector::DotProduct(A,B),-1.,1.));}
 }
-TSharedPtr<const FCLCompiledWatershed> FCLCompiledWatershed::Compile(const FCLWatershedSettings& S,const FCLCompiledPlanetRecipe& Base,FString& Error,bool bConditionTerrain)
+TSharedPtr<const FCLCompiledWatershed> FCLCompiledWatershed::Compile(const FCLWatershedSettings& S,const FCLCompiledPlanetRecipe& Base,FString& Error,bool bConditionTerrain,FCLCompileProgress* Progress)
 {
     Error.Reset();if(!S.Validate(Error))return nullptr;
     const auto* Sea=Base.Guides.FindByPredicate([](const auto& G){return G.Name==TEXT("OceanHeight");});
@@ -61,6 +61,19 @@ TSharedPtr<const FCLCompiledWatershed> FCLCompiledWatershed::Compile(const FCLWa
     }
     TArray<FVector> Directions;for(const auto& C:O->Cells)Directions.Add(C.Direction);
     TArray<double> Heights;if(!FCLCompileProgress::Sample(Base,Directions,Heights,Error))return nullptr;
+    if (!bConditionTerrain && Base.BaseVolume)
+    {
+        // Water analysis uses the accepted exterior. The layer heights used
+        // for terrain conditioning are displacements of that volume.
+        constexpr int32 BatchSize = 512;
+        for (int32 Start = 0; Start < Directions.Num(); Start += BatchSize)
+        {
+            if ((Progress && Progress->Cancelled.load()) || !FCLCompileProgress::Check(Error)) return nullptr;
+            const int32 Count = FMath::Min(BatchSize, Directions.Num() - Start);
+            Base.ResolveExteriorHeights(MakeArrayView(Directions).Slice(Start, Count),
+                MakeArrayView(Heights).Slice(Start, Count));
+        }
+    }
     int32 Lowest=0;
     for(int32 I=0;I<O->Cells.Num();++I)
     {

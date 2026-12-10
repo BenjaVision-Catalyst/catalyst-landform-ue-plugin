@@ -2,6 +2,7 @@
 #include "CoreMinimal.h"
 #include "CLWatershed.generated.h"
 struct FCLCompiledPlanetRecipe;
+struct FCLCompileProgress;
 
 /** Static landscape development; reference runoff is separate from terrain age. */
 USTRUCT(BlueprintType)
@@ -39,7 +40,8 @@ class CATALYSTLANDFORM_API FCLCompiledWatershed final
 public:
     /** Read-only analysis leaves source elevations intact when conditioning is disabled. */
     static TSharedPtr<const FCLCompiledWatershed> Compile(const FCLWatershedSettings&,
-        const FCLCompiledPlanetRecipe&,FString& Error,bool bConditionTerrain=true);
+        const FCLCompiledPlanetRecipe&,FString& Error,bool bConditionTerrain=true,
+        FCLCompileProgress* Progress=nullptr);
     double MapHeight(const FVector& Direction,double NativeHeight) const;
     /** Coherent native query packets reuse exact watertight triangle tests;
      * strict interior hits only, with the original tree deciding all seams. */

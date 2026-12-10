@@ -56,6 +56,15 @@ water patches that meet only at saddle vertices individually manifold without
 moving their geometry. Tiny numerical level differences below 1e-7 m are treated
 as zero. The terrain field and routing remain unchanged.
 
+When a procedural planet uses the volumetric base, water presentation derives
+its wet cells, basin spill levels and shore crossings from the accepted exterior
+of that volume. It runs a read-only watershed analysis using the recipe's current
+analysis budget and the same `OceanHeight` guide. Water coverage clips to shoreline
+crossings on those planets because a complete analysis face can cross a dry ridge.
+The same derived water surface feeds the Planet editor and gameplay. Existing
+terrain conditioning and the VPP terrain publication path are independent of
+this surface extraction.
+
 The independent Preview Ocean reference remains available when debug is off. Its
 full sphere is suppressed while Watershed debug is on to avoid duplicate surfaces.
 No new authoring controls, seed semantics or persisted water assets are added.

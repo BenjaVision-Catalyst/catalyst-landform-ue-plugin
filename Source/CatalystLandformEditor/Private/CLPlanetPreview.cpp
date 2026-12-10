@@ -1915,7 +1915,7 @@ void SCLPlanetPreview::UpdateWatershedDebug()
     if(NativePreview&&PendingDebugPlan&&NativePreview->PublishedPlan()==PendingDebugPlan&&DisplayedDebugPlan!=PendingDebugPlan)
     {
         DisplayedDebugPlan=PendingDebugPlan;Client->DebugPlan=DisplayedDebugPlan;Client->WatershedDebug=PendingWatershedDebug;
-        if(PendingWatershedDebug&&PendingWatershedDebug->Source==DisplayedDebugPlan->Watershed)
+        if(PendingWatershedDebug&&PendingWatershedDebug->TerrainWatershed==DisplayedDebugPlan->Watershed)
         {
             if(!DebugWater)
             {

@@ -11,23 +11,36 @@ struct FCrossing {int32 Vertex,Body;FVector Wet,Dry;};
 }
 TSharedPtr<const FCLWatershedPresentationGeometry> FCLWatershedPresentationGeometry::Build(const FCLCompiledPlanetRecipe& Plan,FCLCompileProgress* Control, bool bIncludeDrainagePaths, bool bOverlapRenderedShore)
 {
+    if (Plan.Watershed && Plan.BaseVolume)
+    {
+        return BuildOnAcceptedSurface(Plan, Control, bIncludeDrainagePaths, bOverlapRenderedShore);
+    }
     return BuildAnalyzed(Plan, Plan.Watershed, Control, bIncludeDrainagePaths, bOverlapRenderedShore);
 }
 
 TSharedPtr<const FCLWatershedPresentationGeometry> FCLWatershedPresentationGeometry::BuildUnconditionedSurface(
     const FCLCompiledPlanetRecipe& Plan,FCLCompileProgress* Control,bool bOverlapRenderedShore)
 {
+    return BuildOnAcceptedSurface(Plan, Control, false, bOverlapRenderedShore);
+}
+
+TSharedPtr<const FCLWatershedPresentationGeometry> FCLWatershedPresentationGeometry::BuildOnAcceptedSurface(
+    const FCLCompiledPlanetRecipe& Plan, FCLCompileProgress* Control, bool bIncludeDrainagePaths, bool bOverlapRenderedShore)
+{
     if (!Plan.SourceRecipe || (Control && Control->Cancelled.load()) ||
         (Plan.Coordinates!=ECLTerrainCoordinates::Sphere && Plan.Coordinates!=ECLTerrainCoordinates::SphericalSurface))
         return nullptr;
     FString Error;
-    auto Analysis=FCLCompiledWatershed::Compile(Plan.SourceRecipe->Watershed,Plan,Error,false);
+    auto Analysis=FCLCompiledWatershed::Compile(Plan.SourceRecipe->Watershed, Plan, Error, false, Control);
     if (!Analysis)
     {
-        UE_LOG(LogTemp, Warning, TEXT("Unconditioned watershed analysis failed: %s"), *Error);
+        if (!Control || !Control->Cancelled.load())
+            UE_LOG(LogTemp, Warning, TEXT("Accepted surface water analysis failed: %s"), *Error);
         return nullptr;
     }
-    return BuildAnalyzed(Plan, Analysis, Control, false, bOverlapRenderedShore);
+    // An entire coarse cell can span separate banks and dry ridges in a volume.
+    return BuildAnalyzed(Plan, Analysis, Control, bIncludeDrainagePaths,
+        bOverlapRenderedShore && !Plan.BaseVolume);
 }
 
 TSharedPtr<const FCLWatershedPresentationGeometry> FCLWatershedPresentationGeometry::BuildAnalyzed(
@@ -35,7 +48,7 @@ TSharedPtr<const FCLWatershedPresentationGeometry> FCLWatershedPresentationGeome
     FCLCompileProgress* Control,bool bIncludeDrainagePaths,bool bOverlapRenderedShore)
 {
     if(!Analysis||(Control&&Control->Cancelled.load()))return nullptr;
-    const double Start=FPlatformTime::Seconds();auto Out=MakeShared<FCLWatershedPresentationGeometry>();Out->Source=Analysis;
+    const double Start=FPlatformTime::Seconds();auto Out=MakeShared<FCLWatershedPresentationGeometry>();Out->Source=Analysis;Out->TerrainWatershed=Plan.Watershed;
     const auto& W=*Analysis;const auto& Cells=W.GetCells();const auto& Faces=W.GetTriangles();
     const auto* Sea=Plan.Guides.FindByPredicate([](const auto& G){return G.Name==TEXT("OceanHeight");});if(!Sea)return nullptr;
     auto Cancelled=[&]{return Control&&Control->Cancelled.load();};
@@ -122,7 +135,7 @@ TSharedPtr<const FCLWatershedPresentationGeometry> FCLWatershedPresentationGeome
     {
         if(Cancelled())return nullptr;Progress(Round,8);TArray<FVector> D;D.Reserve(Crossings.Num());
         for(const auto& C:Crossings)D.Add((C.Wet+C.Dry).GetSafeNormal());
-        TArray<double> H;Plan.SampleHeightsMeters(D,H);
+        TArray<double> H;Plan.SampleExteriorHeightsMeters(D,H);
         for(int32 I=0;I<Crossings.Num();++I){auto& C=Crossings[I];if(H[I]<Out->Bodies[C.Body].HeightMeters)C.Wet=D[I];else C.Dry=D[I];}
     }
     for(const auto& C:Crossings){const FVector D=(C.Wet+C.Dry).GetSafeNormal();Out->Water.SetVertex(C.Vertex,D*(Plan.RadiusMeters+Out->Bodies[C.Body].HeightMeters));Out->Water.Attributes()->PrimaryNormals()->SetElement(C.Vertex,FVector3f(D));}
@@ -130,7 +143,8 @@ TSharedPtr<const FCLWatershedPresentationGeometry> FCLWatershedPresentationGeome
 
     if (bIncludeDrainagePaths)
     {
-        TSet<uint64> Channels;for(const auto& E:W.GetChannels())Channels.Add(Edge(E.From,E.To));
+        const auto& ConditionedChannels = Plan.Watershed ? Plan.Watershed->GetChannels() : W.GetChannels();
+        TSet<uint64> Channels;for(const auto& E:ConditionedChannels)Channels.Add(Edge(E.From,E.To));
         TArray<int32> Next,Incoming;Next.Init(INDEX_NONE,Cells.Num());Incoming.Init(0,Cells.Num());
         for(int32 I=0;I<Cells.Num();++I)if(!Cells[I].bOcean&&!Cells[I].bLake&&Cells[I].Receiver>=0&&Cells[I].AccumulatedAreaSquareMeters>=Plan.SourceRecipe->Watershed.ChannelAreaSquareMeters)
         {Next[I]=Cells[I].Receiver;++Incoming[Next[I]];++Out->RoutingEdges;}
@@ -158,7 +172,7 @@ TSharedPtr<const FCLWatershedPresentationGeometry> FCLWatershedPresentationGeome
         for(int32 I=0;I<D.Num();I+=512)
         {
             if(Cancelled())return nullptr;Progress(I,D.Num());const int32 N=FMath::Min(512,D.Num()-I);TArray<double> Heights;
-            Plan.SampleHeightsMeters(MakeArrayView(D.GetData()+I,N),Heights);for(int32 K=0;K<N;++K)H[I+K]=Heights[K];
+            Plan.SampleExteriorHeightsMeters(MakeArrayView(D.GetData()+I,N),Heights);for(int32 K=0;K<N;++K)H[I+K]=Heights[K];
         }
         Starts.Add(D.Num());
         for(int32 I=0;I<Out->Paths.Num();++I)for(int32 K=Starts[I];K<Starts[I+1];++K)

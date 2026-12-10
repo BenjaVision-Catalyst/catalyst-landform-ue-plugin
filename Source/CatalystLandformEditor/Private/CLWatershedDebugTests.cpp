@@ -90,4 +90,47 @@ bool FCLWatershedDebugGeometryTest::RunTest(const FString&)
     TestTrue(TEXT("All-land closed-terminal profiles invent no water surface"),LandDebug&&LandDebug->Water.TriangleCount()==0&&LandDebug->Shores.IsEmpty());
     AddInfo(FString::Printf(TEXT("%d water triangles; %d bodies; %d shore segments; %d paths / %d edges; shore error %.6f m; %.3f s"),D->Water.TriangleCount(),D->Bodies.Num(),D->Shores.Num(),D->Paths.Num(),Count,ShoreError,D->Seconds));return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCLWatershedVolumeTest, "Catalyst.Landform.Watershed.VolumeWater",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FCLWatershedVolumeTest::RunTest(const FString&)
+{
+    FString Error;
+    auto Recipe = CLWatershedDebugRecipe(Error);
+    if (!Error.IsEmpty()) { AddError(Error); return false; }
+    Recipe.bUseBaseVolume = true;
+    Recipe.BaseVolume.ApplyCharacter(.62);
+    Recipe.Watershed.AnalysisSubdivisions = 4;
+    Recipe.Watershed.ValleyWidthMeters = 200.;
+    const auto Plan = FCLPlanetCompiler::Compile(Recipe, Error);
+    if (!Plan) { AddError(Error); return false; }
+
+    const auto Water = FCLWatershedPresentationGeometry::Build(*Plan, nullptr, false, true);
+    if (!TestTrue(TEXT("The volume has water on its accepted exterior"), Water.IsValid() && Water->Water.TriangleCount() > 0))
+        return false;
+    TestEqual(TEXT("Water extraction leaves terrain conditioning alone"), Water->Source->ConditionedReaches, 0);
+    TestTrue(TEXT("Preview water is bound to the accepted terrain"), Water->TerrainWatershed == Plan->Watershed);
+    const auto* Sea = Plan->Guides.FindByPredicate([](const auto& Guide) { return Guide.Name == TEXT("OceanHeight"); });
+    TestEqual(TEXT("The ocean retains the authored level"), Water->Bodies[0].HeightMeters, Sea->HeightMeters);
+
+    const auto& Cells = Water->Source->GetCells();
+    TArray<FVector> Directions;
+    for (const auto& Cell : Cells) Directions.Add(Cell.Direction);
+    TArray<double> ExteriorHeights, LayerHeights;
+    Plan->SampleExteriorHeightsMeters(Directions, ExteriorHeights);
+    Plan->SampleHeightsMeters(Directions, LayerHeights);
+    int32 Changed = 0;
+    double WorstError = 0.;
+    for (int32 Index = 0; Index < Cells.Num(); ++Index)
+    {
+        Changed += FMath::Abs(ExteriorHeights[Index] - LayerHeights[Index]) > 1.;
+        WorstError = FMath::Max(WorstError, FMath::Abs(Cells[Index].HeightMeters - ExteriorHeights[Index]));
+    }
+    TestTrue(TEXT("The fixture distinguishes volume relief from layer elevations"), Changed > 0);
+    TestTrue(TEXT("Water classifies the sampled volume exterior"), WorstError < 1.e-6);
+    const auto Clipped = FCLWatershedPresentationGeometry::Build(*Plan, nullptr, false, false);
+    if (!TestNotNull(TEXT("The clipped volume water mesh builds"), Clipped.Get())) return false;
+    TestEqual(TEXT("Volume banks stay clipped to their physical shoreline"), Water->Water.TriangleCount(), Clipped->Water.TriangleCount());
+    return true;
+}
 #endif

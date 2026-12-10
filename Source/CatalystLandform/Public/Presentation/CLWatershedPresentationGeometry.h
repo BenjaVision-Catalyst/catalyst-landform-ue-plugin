@@ -19,6 +19,8 @@ struct CATALYSTLANDFORM_API FCLWatershedPresentationGeometry
     struct FShore {FVector A,B;int32 Body=0;};
     struct FPath {FInterpCurveVector Curve;TArray<int32> Cells;bool Channel=false;};
     TSharedPtr<const FCLCompiledWatershed> Source;
+    /** Accepted terrain binding. Volume water can use a separate exterior analysis. */
+    TSharedPtr<const FCLCompiledWatershed> TerrainWatershed;
     UE::Geometry::FDynamicMesh3 Water;
     TArray<FBody> Bodies;
     TArray<FShore> Shores;
@@ -33,6 +35,8 @@ struct CATALYSTLANDFORM_API FCLWatershedPresentationGeometry
         const FCLCompiledPlanetRecipe&, FCLCompileProgress* Control, bool bOverlapRenderedShore=false);
 
 private:
+    static TSharedPtr<const FCLWatershedPresentationGeometry> BuildOnAcceptedSurface(
+        const FCLCompiledPlanetRecipe&, FCLCompileProgress*, bool bIncludeDrainagePaths, bool bOverlapRenderedShore);
     static TSharedPtr<const FCLWatershedPresentationGeometry> BuildAnalyzed(
         const FCLCompiledPlanetRecipe&, const TSharedPtr<const FCLCompiledWatershed>&,
         FCLCompileProgress*, bool bIncludeDrainagePaths, bool bOverlapRenderedShore);
