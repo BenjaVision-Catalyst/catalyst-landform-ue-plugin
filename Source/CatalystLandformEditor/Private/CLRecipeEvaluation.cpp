@@ -102,7 +102,7 @@ void FCLRecipeEvaluation::Launch(TSharedPtr<FCLRecipeEvaluationResult> Surface)
                 FCLPlanetCompiler::CompleteCavesBackground(*Input.Prepared,*Surface->Plan,Control,R->Error):
                 FCLPlanetCompiler::CompleteBackground(*Input.Prepared,Control,R->Error,R->SurfaceOnly);
             else R->Error=TEXT("Native input preparation failed");
-            if(R->Plan&&!R->SurfaceOnly&&!Control->Cancelled.load())Measure(*R,Control);
+            if(R->Plan&&!R->Plan->BaseVolume&&!R->SurfaceOnly&&!Control->Cancelled.load())Measure(*R,Control);
             if(R->Plan&&!R->SurfaceOnly&&R->Plan->Watershed&&!Control->Cancelled.load())
             {Control->Stage=ECLCompileStage::Presentation;Control->Work=0;R->WatershedDebug=FCLWatershedPresentationGeometry::Build(*R->Plan,&Control.Get());}
             R->Seconds=FPlatformTime::Seconds()-Start;return R;

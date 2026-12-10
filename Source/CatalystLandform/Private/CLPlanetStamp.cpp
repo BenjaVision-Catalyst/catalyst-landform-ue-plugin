@@ -144,7 +144,10 @@ bool FCLPlanetStampRuntime::Initialize(FVoxelDependencyCollector& Dependencies)
             Scene = FCLScene::FromPlanet(RecipePlan, Error);
             if (!Scene) return false;
         }
-        if((RecipePlan->MaterialLayers||RecipePlan->Volumes||(RecipePlan->Caves&&RecipePlan->Caves->Cutters)||Stamp.Window.bEnabled)&&!Scene)return false; // Shared body-space composition requires a whole-body scene.
+        if((RecipePlan->BaseVolume||RecipePlan->MaterialLayers||RecipePlan->Volumes||(RecipePlan->Caves&&RecipePlan->Caves->Cutters)||Stamp.Window.bEnabled)&&!Scene)return false; // Shared body-space composition requires a whole-body scene.
+        if (RecipePlan->BaseVolume && Stamp.bSectionPreview &&
+            (!FMath::IsFinite(Stamp.SectionPlaneMeters) || FMath::Abs(Stamp.SectionPlaneMeters) > Stamp.SectionWidthMeters * .4))
+            return false;
     }
     if(Stamp.bCaveInspectionPreview&&Stamp.CaveInspectionDomain.IsValid())
     {
@@ -170,7 +173,17 @@ FVoxelBox FCLPlanetStampRuntime::GetLocalBounds() const
     if(Stamp.bCaveInspectionPreview&&RecipePlan&&RecipePlan->Caves&&RecipePlan->Caves->Cutters)
     {const auto& Cutters=InspectionCutters?InspectionCutters:RecipePlan->Caves->Cutters;const auto Bounds=Cutters->Bounds();return FVoxelBox(Bounds.Min*100,Bounds.Max*100);}
     if(Stamp.Window.bEnabled)return FVoxelBox(Stamp.Window.BoundsCm());
-    if(Stamp.bSectionPreview){const double H=Stamp.SectionWidthMeters*50.;return FVoxelBox(FVector(-H,-H,0),FVector(H,H,Extent));}
+    if(Stamp.bSectionPreview)
+    {
+        const double H=Stamp.SectionWidthMeters*50.;
+        const double MinY=RecipePlan&&RecipePlan->BaseVolume?Stamp.SectionPlaneMeters*100.:-H;
+        return FVoxelBox(FVector(-H,MinY,0),FVector(H,H,Extent));
+    }
+    if (RecipePlan && RecipePlan->BaseVolume)
+    {
+        const double SolidExtent = RecipePlan->BaseVolume->OuterSolidRadius() * 100.;
+        return FVoxelBox(-SolidExtent, SolidExtent);
+    }
     return FVoxelBox(-Extent,Extent);
 }
 
@@ -221,6 +234,28 @@ void FCLPlanetStampRuntime::ApplySources(const FVoxelQuery& Query, const FVoxelD
 
 FVoxelFloatBuffer FCLPlanetStampRuntime::SampleDistances(const FVoxelQuery& Query, const FVoxelDoubleVectorBuffer& Positions) const
 {
+    if (Stamp.bSectionPreview && RecipePlan && RecipePlan->BaseVolume)
+    {
+        const double HalfWidth = Stamp.SectionWidthMeters * 50.;
+        const double Front = Stamp.SectionPlaneMeters * 100.;
+        const FVector Centre(0, (Front + HalfWidth) * .5, Extent * .5);
+        FVoxelDoubleVectorBuffer ClipPositions;
+        ClipPositions.Allocate(Positions.Num());
+        for (int32 Index = 0; Index < Positions.Num(); ++Index)
+            ClipPositions.Set(Index, Positions[Index] - Centre);
+
+        FVoxelCubeShape Clip;
+        Clip.Size = FVector(HalfWidth * 2., HalfWidth - Front, Extent);
+        FVoxelFloatBuffer Distances;
+        Distances.Allocate(Positions.Num());
+        Clip.Sample(Distances.View(), ClipPositions);
+        for (int32 Index = 0; Index < Positions.Num(); ++Index)
+        {
+            const float FieldCm = RecipePlan->BaseVolume->Sample(Positions[Index] * .01) * 100.;
+            Distances.Set(Index, FMath::Max(Distances[Index], FieldCm));
+        }
+        return Distances;
+    }
     if(Stamp.bSectionPreview)
     {
         FVoxelFloatBuffer Distances;Distances.Allocate(Positions.Num());

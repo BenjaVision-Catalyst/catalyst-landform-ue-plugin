@@ -15,6 +15,7 @@
 #include "Model/CLSurfaceLayers.h"
 #include "Surface/CLSurfaceCompiler.h"
 #include "Scene/CLVolumes.h"
+#include "Model/CLBaseVolume.h"
 #include "Model/CLMeasuredTerrain.h"
 #include "Model/CLRockLayer.h"
 #include "Model/CLMaterialLayers.h"
@@ -200,6 +201,8 @@ USTRUCT(BlueprintType)
 struct CATALYSTLANDFORM_API FCLPlanetRecipe
 {
     GENERATED_BODY()
+    static constexpr int32 BaseVolumeSchema = 24;
+    bool UsesBaseVolume() const { return SchemaVersion == BaseVolumeSchema; }
     UPROPERTY(EditAnywhere, BlueprintReadWrite) int32 SchemaVersion = 11;
     UPROPERTY(EditAnywhere, BlueprintReadWrite) int32 AlgorithmVersion = 2;
     UPROPERTY(EditAnywhere, BlueprintReadWrite) FString Name = TEXT("Rolling plains");
@@ -243,6 +246,7 @@ struct CATALYSTLANDFORM_API FCLPlanetRecipe
     UPROPERTY(EditAnywhere,BlueprintReadWrite) FCLSurfaceDistributionSettings ElevationDistribution;
     /** Schema 18: body-space solid edits after base terrain height fitting. */
     UPROPERTY(EditAnywhere,BlueprintReadWrite) FCLVolumeSettings Volumes;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Volume") FCLBaseVolumeSettings BaseVolume;
 };
 
 class UCLTerrainTypeAsset;
@@ -317,6 +321,7 @@ struct CATALYSTLANDFORM_API FCLCompiledPlanetRecipe
     TSharedPtr<const FCLCompiledSurfaceLibrary> Surfaces;
     TSharedPtr<const FCLCompiledMaterialLayers> MaterialLayers;
     TSharedPtr<const FCLCompiledVolumes> Volumes;
+    TSharedPtr<const FCLCompiledBaseVolume> BaseVolume;
     /** Accepted input values for native stamp hashing and authoring activation. */
     TSharedPtr<const FCLPlanetRecipe> SourceRecipe;
     TSharedPtr<const FCLNativeFigureKernel> NativeFigure;
@@ -360,6 +365,7 @@ public:
     static TSharedPtr<const FCLCompiledPlanetRecipe> CompileUnmapped(const FCLPlanetRecipe& Recipe,FString& Error,UCLStampLibraryAsset* StampLibrary,const FBox2D* LocalRegion,int32 SurfacePatch,UCLSurfaceLibraryAsset* SurfaceLibraryOverride=nullptr);
     static FCLPlanetRecipe RollingPlains();
     static FCLPlanetRecipe BasePlanet();
+    static FCLPlanetRecipe VolumePlanet();
     static FCLPlanetRecipe TectonicBase();
     static FCLPlanetRecipe ContinentalBase();
     /** Validate operation syntax without requiring a planet's guide values. */

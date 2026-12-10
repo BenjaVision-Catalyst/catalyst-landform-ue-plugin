@@ -85,7 +85,7 @@ TSharedPtr<const FCLPreparedPlanetCompile> FCLPlanetCompiler::PrepareBackground(
 {
     check(IsInGameThread());auto P=MakeShared<FCLPreparedPlanetCompile>();P->Recipe=R;P->SoloPreviewLandform=SoloPreviewLandform;if(Region)P->Region=*Region;P->Patch=Patch;
     P->Figure=MakeShared<FCLNativeFigureKernel>(*GetDefault<UVoxelShapeFunctionLibrary>());
-    if((R.AlgorithmVersion==2||(R.Rock.bEnabled&&R.Rock.AlgorithmVersion==1))&&!FCLNativeNoiseKernel::Create(E))return nullptr;
+    if(!R.UsesBaseVolume()&&(R.AlgorithmVersion==2||(R.Rock.bEnabled&&R.Rock.AlgorithmVersion==1))&&!FCLNativeNoiseKernel::Create(E))return nullptr;
     FCompileRun Run;Run.Preparing=true;Run.Prepared=&P.Get();Run.Previous=PreviousInputs&&PreviousInputs->SoloPreviewLandform==SoloPreviewLandform?PreviousInputs:nullptr;auto* Previous=CompileRun;CompileRun=&Run;ON_SCOPE_EXIT{CompileRun=Previous;};
     if(!Compile(R,E,nullptr,Region,Patch))return nullptr;return P;
 }
@@ -479,6 +479,36 @@ bool FCLPlanetCompiler::ValidateNoiseLayers(const TArray<FCLNoiseLayer>& Layers,
 TSharedPtr<const FCLCompiledPlanetRecipe> FCLPlanetCompiler::Compile(const FCLPlanetRecipe& Recipe,FString& Error,UCLStampLibraryAsset* Library,const FBox2D* LocalRegion,int32 SurfacePatch,UCLSurfaceLibraryAsset* SurfaceLibraryOverride)
 {
     if(!FCLCompileProgress::Check(Error))return nullptr;
+    if (Recipe.UsesBaseVolume())
+    {
+        if (Recipe.AlgorithmVersion != 2 || Recipe.Coordinates != ECLTerrainCoordinates::SphericalSurface ||
+            LocalRegion || FCLSphericalPatches::IsFace(SurfacePatch) ||
+            Recipe.Tectonics.bEnabled || Recipe.Continents.bEnabled || Recipe.Rock.bEnabled ||
+            Recipe.Watershed.bEnabled || Recipe.Caves.bEnabled || Recipe.ElevationDistribution.bEnabled ||
+            Recipe.Volumes.bEnabled || Recipe.MeasuredTerrain.IsActive() || Recipe.SurfaceStack.IsActive() ||
+            !Recipe.NoiseLayers.IsEmpty() || !Recipe.BaseStructure.IsEmpty() || !Recipe.TerrainRegions.IsEmpty() ||
+            Recipe.RegionGeneration.bEnabled)
+        {
+            Error = TEXT("The base volume requires a whole-body recipe with only volume terrain settings.");
+            return nullptr;
+        }
+        if (!Recipe.RadialGuides.Validate(Error)) return nullptr;
+        const double BaseRadius = Recipe.RadiusMeters * Recipe.BaseSurfaceNormalized;
+        const auto Volume = FCLCompiledBaseVolume::Compile(
+            Recipe.BaseVolume, Recipe.Seed, BaseRadius, Recipe.RadiusMeters, Error);
+        if (!Volume) return nullptr;
+
+        auto Plan = MakeShared<FCLCompiledPlanetRecipe>();
+        Plan->BaseVolume = Volume;
+        Plan->SourceRecipe = MakeShared<const FCLPlanetRecipe>(Recipe);
+        Plan->Coordinates = Recipe.Coordinates;
+        Plan->RadiusMeters = Recipe.RadiusMeters;
+        Plan->BaseHeightMeters = BaseRadius - Recipe.RadiusMeters;
+        const double Relief = Volume->OuterSolidRadius() - BaseRadius;
+        Plan->MinimumHeightMeters = Plan->BaseHeightMeters - Relief;
+        Plan->MaximumHeightMeters = Plan->BaseHeightMeters + Relief;
+        return Plan;
+    }
     const auto RetainInput=[&](TSharedPtr<const FCLCompiledPlanetRecipe> Input)->TSharedPtr<const FCLCompiledPlanetRecipe>
     {
         if(!Input)return nullptr;auto Out=MakeShared<FCLCompiledPlanetRecipe>(*Input);Out->SourceRecipe=MakeShared<const FCLPlanetRecipe>(Recipe);Out->NativeFigure=CompileRun?CompileRun->Prepared->Figure:MakeShared<FCLNativeFigureKernel>(*GetDefault<UVoxelShapeFunctionLibrary>());
@@ -1084,6 +1114,17 @@ FCLPlanetRecipe FCLPlanetCompiler::BasePlanet()
     R.Coordinates=ECLTerrainCoordinates::SphericalSurface;R.AlgorithmVersion=2;R.RadialGuides=FCLRadialGuidePresets::Defaults()[0];R.Caves.AddDefaultGuides(R.RadialGuides,R.RadiusMeters,R.BaseSurfaceNormalized);return R;
 }
 
+FCLPlanetRecipe FCLPlanetCompiler::VolumePlanet()
+{
+    auto Recipe = BasePlanet();
+    Recipe.Name = TEXT("Volume planet");
+    Recipe.SchemaVersion = FCLPlanetRecipe::BaseVolumeSchema;
+    Recipe.BaseSurfaceNormalized = .75;
+    Recipe.RadialGuides = FCLRadialGuidePresets::Defaults()[0];
+    Recipe.BaseVolume.ApplyCharacter(.5);
+    return Recipe;
+}
+
 FCLPlanetRecipe FCLPlanetCompiler::TectonicBase()
 {auto R=BasePlanet();R.UseGuidedGeology();R.Name=TEXT("Tectonic rocky world");R.Tectonics.bEnabled=true;R.Tectonics.ApplyProgression(R.Tectonics.Activity);return R;}
 
@@ -1197,8 +1238,13 @@ bool UCLPlanetRecipeAsset::ImportRecipeJsonPrepared(const FString& Json,FString&
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Object) || !Object)
     { Error = TEXT("Invalid recipe JSON object"); return false; }
     double Schema = 0, Algorithm = 0;
-    if (!Object->TryGetNumberField(TEXT("schemaVersion"), Schema) || !Object->TryGetNumberField(TEXT("algorithmVersion"), Algorithm) || (Schema != 1 && Schema != 2 && Schema != 3 && Schema != 4 && Schema != 5 && Schema != 6 && Schema != 7 && Schema != 8 && Schema != 9 && Schema != 10 && Schema != 11 && Schema != 12 && Schema != 13 && Schema != 14 && Schema != 15 && Schema != 16 && Schema != 17 && Schema != 18 && Schema != 19 && Schema != 20 && Schema != 21 && Schema != 22 && Schema != 23) || (Algorithm != 1 && Algorithm != 2) || (Algorithm == 2 && Schema < 3))
-    { Error = TEXT("Recipe requires schemaVersion 1..23 with algorithm 1, or schemaVersion 3..23 with algorithm 2"); return false; }
+    if (!Object->TryGetNumberField(TEXT("schemaVersion"), Schema) ||
+        !Object->TryGetNumberField(TEXT("algorithmVersion"), Algorithm) ||
+        !FMath::IsFinite(Schema) || Schema < 1 || Schema > FCLPlanetRecipe::BaseVolumeSchema ||
+        Schema != FMath::FloorToDouble(Schema) ||
+        (Algorithm != 1 && Algorithm != 2) || (Algorithm == 2 && Schema < 3) ||
+        (Schema == FCLPlanetRecipe::BaseVolumeSchema && Algorithm != 2))
+    { Error = TEXT("Unsupported recipe schema or terrain algorithm."); return false; }
     // Schema 9 gives the guide model its canonical names. Legacy spelling is
     // accepted only for older documents, with ambiguous aliases rejected.
     if (Schema < 9)
@@ -1250,7 +1296,8 @@ bool UCLPlanetRecipeAsset::ImportRecipeJsonPrepared(const FString& Json,FString&
     if (!FJsonObjectConverter::JsonObjectToUStruct(Object.ToSharedRef(), &Candidate, 0, 0, false, &Reason))
     { Error = Reason.ToString(); return false; }
     Candidate.Caves.UpgradeAbundanceProfile();
-    Candidate.Caves.AddDefaultGuides(Candidate.RadialGuides,Candidate.RadiusMeters,Candidate.BaseSurfaceNormalized);
+    if (!Candidate.UsesBaseVolume())
+        Candidate.Caves.AddDefaultGuides(Candidate.RadialGuides,Candidate.RadiusMeters,Candidate.BaseSurfaceNormalized);
     const auto Accepted=FCLPlanetCompiler::Compile(Candidate,Error);if(!Accepted)return false;
     if (Candidate.SchemaVersion >= 2 && Candidate.SchemaVersion < 9) Candidate.SchemaVersion = 9;
     Modify();PaletteSources.Reset();LandformSources.Reset(); RadialGuideLibrary=nullptr;RadialGuideSetId.Invalidate();Recipe = MoveTemp(Candidate);
@@ -1304,7 +1351,8 @@ bool UCLPlanetRecipeAsset::SetRadialGuideSet(UCLRadialGuideLibraryAsset* Library
     if(!Library->FindSet(Id)){Error=TEXT("Radial guide set reference could not be resolved");return false;}
     if(!Library->FindSet(Id)->Validate(Error))return false;
     RadialGuideLibrary=Library;RadialGuideSetId=Id;Recipe.RadialGuides=*Library->FindSet(Id);
-    Recipe.Caves.AddDefaultGuides(Recipe.RadialGuides,Recipe.RadiusMeters,Recipe.BaseSurfaceNormalized);
+    if (!Recipe.UsesBaseVolume())
+        Recipe.Caves.AddDefaultGuides(Recipe.RadialGuides,Recipe.RadiusMeters,Recipe.BaseSurfaceNormalized);
 #if WITH_EDITOR
     BindGuideLibrary();
 #endif
@@ -1312,7 +1360,13 @@ bool UCLPlanetRecipeAsset::SetRadialGuideSet(UCLRadialGuideLibraryAsset* Library
 }
 bool UCLPlanetRecipeAsset::SynchronizeRadialGuides(FString& Error)
 {
-    Error.Reset();if(!RadialGuideLibrary){Recipe.Caves.AddDefaultGuides(Recipe.RadialGuides,Recipe.RadiusMeters,Recipe.BaseSurfaceNormalized);return true;}
+    Error.Reset();
+    if (!RadialGuideLibrary)
+    {
+        if (!Recipe.UsesBaseVolume())
+            Recipe.Caves.AddDefaultGuides(Recipe.RadialGuides, Recipe.RadiusMeters, Recipe.BaseSurfaceNormalized);
+        return true;
+    }
     const auto* Set=RadialGuideLibrary->FindSet(RadialGuideSetId);
     if(!Set){Error=TEXT("Referenced radial guide set is missing from its catalog");return false;}
     if(!Set->Validate(Error))return false;
@@ -1321,7 +1375,7 @@ bool UCLPlanetRecipeAsset::SynchronizeRadialGuides(FString& Error)
     auto Resolved=*Set;
     if(!Set->Guides.ContainsByPredicate([&](const auto& G){return G.Name==Recipe.Caves.MinimumGuide||G.Name==Recipe.Caves.MaximumGuide;}))
         for(const auto Name:{Recipe.Caves.MinimumGuide,Recipe.Caves.MaximumGuide})if(const auto* G=Recipe.RadialGuides.Guides.FindByPredicate([&](const auto& V){return V.Name==Name;}))Resolved.Guides.Add(*G);
-    Recipe.Caves.AddDefaultGuides(Resolved,Recipe.RadiusMeters,Recipe.BaseSurfaceNormalized);
+    if (!Recipe.UsesBaseVolume()) Recipe.Caves.AddDefaultGuides(Resolved,Recipe.RadiusMeters,Recipe.BaseSurfaceNormalized);
     // A single label rename also carries named bindings on other referencing planets.
     if(Recipe.RadialGuides.Id==Resolved.Id && Recipe.RadialGuides.Guides.Num()==Resolved.Guides.Num())
     {

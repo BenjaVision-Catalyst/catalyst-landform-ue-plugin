@@ -40,11 +40,12 @@ TSharedPtr<const FCLScene> FCLScene::FromPlanet(TSharedPtr<const FCLCompiledPlan
 }
 
 double FCLScene::OuterRadiusMeters() const { return RadialPlan->RadiusMeters; }
-bool FCLScene::IsHeightOnly() const { return !RadialPlan->Volumes&&!(RadialPlan->Caves&&RadialPlan->Caves->Cutters); }
+bool FCLScene::IsHeightOnly() const { return !RadialPlan->BaseVolume&&!RadialPlan->Volumes&&!(RadialPlan->Caves&&RadialPlan->Caves->Cutters); }
 
 FBox3d FCLScene::SolidBoundsMeters() const
 {
-    return FBox3d(FVector3d(-OuterRadiusMeters()), FVector3d(OuterRadiusMeters()));
+    const double Extent = RadialPlan->BaseVolume ? RadialPlan->BaseVolume->OuterSolidRadius() : OuterRadiusMeters();
+    return FBox3d(FVector3d(-Extent), FVector3d(Extent));
 }
 
 bool FCLScene::SampleShape(const FCLSceneQuery& Query, TArray<FCLSceneShapeSample>& Out, FString& Error) const
@@ -52,6 +53,19 @@ bool FCLScene::SampleShape(const FCLSceneQuery& Query, TArray<FCLSceneShapeSampl
     Out.Reset();
     if (!ValidateQuery(Query, Error)) return false;
     Out.SetNum(Query.PositionsMeters.Num());
+    if (RadialPlan->BaseVolume)
+    {
+        for (int32 Index = 0; Index < Out.Num(); ++Index)
+        {
+            const FVector3d& Position = Query.PositionsMeters[Index];
+            if (IsFinitePosition(Position))
+            {
+                Out[Index].FieldMeters = RadialPlan->BaseVolume->Sample(Position);
+                Out[Index].State = ECLSceneSampleState::Known;
+            }
+        }
+        return true;
+    }
     for (int32 Start = 0; Start < Out.Num(); Start += SampleBatchSize)
     {
         const int32 Count = FMath::Min(SampleBatchSize, Out.Num() - Start);

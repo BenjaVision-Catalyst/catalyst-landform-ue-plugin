@@ -72,12 +72,12 @@ bool ACLPlanet::ApplyRecipeJson(const FString& Json, FString& Error)
         Candidate->AuthoringExtensions=RecipeAsset->AuthoringExtensions;
         Candidate->WalkingMaterial=RecipeAsset->WalkingMaterial;Candidate->WalkingFrame=RecipeAsset->WalkingFrame;Candidate->WalkingVoxelSize=RecipeAsset->WalkingVoxelSize;
     }
-    if(SamplingWindow.bEnabled)
+    if(SamplingWindow.bEnabled || (Plan && Plan->BaseVolume))
     {
         if(!Plan||!FCLScene::FromPlanet(Plan,Error))return false;
         for(TActorIterator<ACLSphericalHeightmapStamp> It(GetWorld());It;++It)
             if(It->Planet==this&&!It->IsActorBeingDestroyed())
-            {Error=TEXT("A native scene window requires recipe-owned geometry, without authored stamp actors");return false;}
+            {Error=TEXT("This recipe requires recipe-owned geometry without heightmap stamp actors");return false;}
     }
     UVoxelMegaMaterial* Material=MegaMaterial;
     if(Candidate->Recipe.SurfaceStack.IsActive())
@@ -140,6 +140,11 @@ void ACLPlanet::RebuildTerrain()
     });
     for (ACLSphericalHeightmapStamp* Actor : Actors)
     {
+        if (Stamp.CompiledRecipe && Stamp.CompiledRecipe->BaseVolume)
+        {
+            RecipeStatus = TEXT("Keeping last valid terrain: base volume recipes require a planet without heightmap stamp actors");
+            return;
+        }
         Actor->SnapToSurface();
         FCLSphericalHeightmapPlacement Placement;
         if (Actor->BuildPlacement(Placement)) Stamp.Placements.Add(Placement);
@@ -195,6 +200,7 @@ void ACLPlanet::BeginPlay()
 bool ACLPlanet::SampleRadialHeights(const TArray<FVector>& LocalDirections, TArray<double>& Heights) const
 {
     Heights.Reset();
+    if (RecipeAsset && RecipeAsset->Recipe.UsesBaseVolume()) return false;
     if (!SamplingRuntime || !IsInGameThread() || LocalDirections.IsEmpty()) return false;
     FVoxelDoubleVectorBuffer Directions;
     Directions.Allocate(LocalDirections.Num());

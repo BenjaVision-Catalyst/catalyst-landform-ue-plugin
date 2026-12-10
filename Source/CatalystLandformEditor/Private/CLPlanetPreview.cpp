@@ -274,6 +274,7 @@ public:
     void UpdateGlobeGrid()
     {
         if(!Plan||(GridRecipe&&GridRecipe==Plan->SourceRecipe))return;GridRecipe=Plan->SourceRecipe;GeographicLines.Reset();
+        if (Plan->BaseVolume) return;
         TArray<FVector> D;
         auto Point=[](double Lat,double Lon){const double P=FMath::DegreesToRadians(Lat),A=FMath::DegreesToRadians(Lon);return FVector(FMath::Cos(P)*FMath::Cos(A),FMath::Cos(P)*FMath::Sin(A),FMath::Sin(P));};
         for(int32 Lat=-60;Lat<=60;Lat+=30){auto& L=GeographicLines.AddDefaulted_GetRef();L.Major=Lat==0;for(int32 Lon=0;Lon<=360;++Lon)D.Add(Point(Lat,Lon));L.Points.SetNum(361);}
