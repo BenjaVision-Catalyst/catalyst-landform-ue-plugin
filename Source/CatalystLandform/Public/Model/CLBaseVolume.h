@@ -9,6 +9,10 @@ struct CATALYSTLANDFORM_API FCLBaseVolumeSettings
 {
     GENERATED_BODY()
 
+    // Old volume recipes omit this field and retain their original evaluator.
+    UPROPERTY()
+    int32 ProfileVersion = 1;
+
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Volume")
     int32 Seed = 0;
 
@@ -27,6 +31,18 @@ struct CATALYSTLANDFORM_API FCLBaseVolumeSettings
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Volume", meta=(ClampMin="0", ClampMax=".25"))
     double WarpRadiusFraction = .035;
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Volume", meta=(ClampMin="0", ClampMax="1"))
+    double BasinStrength = 0;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Volume", meta=(ClampMin="0", ClampMax="1"))
+    double RidgeStrength = 0;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Volume", meta=(ClampMin="0", ClampMax="1"))
+    double ShelfStrength = 0;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Volume", meta=(ClampMin="0", ClampMax="1"))
+    double CragStrength = 0;
+
     void ApplyCharacter(double Value);
 };
 
@@ -41,11 +57,19 @@ public:
     double OuterSolidRadius() const { return Radius + Relief; }
 
 private:
+    FVector3d WarpPosition(const FVector3d& Position, const FVector3d& BroadPosition) const;
+    double SampleLandforms(const FVector3d& Position, const FVector3d& BroadPosition) const;
+
     double Radius = 0;
     double Relief = 0;
     double Warp = 0;
     double BroadSize = 0;
     double DetailSize = 0;
     double InverseGradientBound = 1;
+    double BasinStrength = 0;
+    double RidgeStrength = 0;
+    double ShelfStrength = 0;
+    double CragStrength = 0;
+    bool bShapeProgression = false;
     uint32 Seed = 0;
 };

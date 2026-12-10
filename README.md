@@ -17,9 +17,12 @@ also defines the handoff for optional Ecosystem cover.
 
 Use **Window → Catalyst → New Volume Planet**, or **New Volume Planet** in
 Planet, to create a schema 24 recipe. **Planet → Volume** exposes Character,
-reseed and inline settings. Character 0 gives a smooth reference sphere.
-Higher values increase relief and warp around the same seeded XYZ noise.
-Feature sizes and strengths scale with the physical base sphere radius.
+reseed and inline settings. Character blends a smooth sphere through broad
+swells, basins, ridges, shelves and crags. The noise seed and feature scales
+stay fixed through the blend. Late in the range, a broad 3D mask concentrates
+the fine warped relief in parts of the surface. Feature sizes and strengths
+scale with the physical base sphere radius. Previously saved volume profiles
+load with their original shape. Moving Character applies the new progression.
 
 Choose **Cross-section** in **Preview** to see a Cartesian cut through the
 same native VPP volume shown on the globe. **Cutaway offset (m)** moves the

@@ -864,6 +864,7 @@ public:
     void Open(UCLPlanetRecipeAsset* Asset, EToolkitMode::Type Mode, TSharedPtr<IToolkitHost> Host)
     {
         EditingAsset = Asset;
+        if (Asset->Recipe.UsesBaseVolume()) InspectorPage = 0;
         ActivePlanet=StaticCastSharedRef<FCLRecipeToolkit>(AsShared());
         Landforms=MakeShared<FCLPlanetLandforms>(Asset);Landforms->Discover();
         Landforms->PreviewChanged=FSimpleDelegate::CreateSP(this,&FCLRecipeToolkit::Refresh);
@@ -1157,6 +1158,12 @@ public:
         if (Property->GetOwnerStruct() == FCLBaseVolumeSettings::StaticStruct() && VolumeDraft)
         {
             auto& Draft = *reinterpret_cast<FCLBaseVolumeSettings*>(VolumeDraft->GetStructMemory());
+            const FName Name = Property->GetFName();
+            if (Name == GET_MEMBER_NAME_CHECKED(FCLBaseVolumeSettings, BasinStrength) ||
+                Name == GET_MEMBER_NAME_CHECKED(FCLBaseVolumeSettings, RidgeStrength) ||
+                Name == GET_MEMBER_NAME_CHECKED(FCLBaseVolumeSettings, ShelfStrength) ||
+                Name == GET_MEMBER_NAME_CHECKED(FCLBaseVolumeSettings, CragStrength))
+                Draft.ProfileVersion = 2;
             if (!CommitVolume(Draft)) Draft = RecipeAsset()->Recipe.BaseVolume;
             return;
         }
@@ -1668,7 +1675,7 @@ public:
             + SHorizontalBox::Slot().FillWidth(1).Padding(0,0,8,0)
             [SAssignNew(VolumeSlider, SSlider)
                 .Value_Lambda([this]{ return float(RecipeAsset()->Recipe.BaseVolume.Character); })
-                .ToolTipText(FText::FromString(TEXT("Smooth sphere to strongly folded relief")))
+                .ToolTipText(FText::FromString(TEXT("Sphere → swells → basins → ridges → shelves → crags")))
                 .OnMouseCaptureBegin(this, &FCLRecipeToolkit::BeginVolumeDrag)
                 .OnMouseCaptureEnd(this, &FCLRecipeToolkit::EndVolumeDrag)
                 .OnControllerCaptureBegin(this, &FCLRecipeToolkit::BeginVolumeDrag)
@@ -3718,19 +3725,64 @@ bool FCLVolumePlanetEditorTest::RunTest(const FString&)
     Strong.BaseVolume.ApplyCharacter(1);
     const auto StrongPlan = FCLPlanetCompiler::Compile(Strong, Error);
     if (!TestTrue(TEXT("The strong anchor compiles"), StrongPlan && StrongPlan->BaseVolume)) return false;
-    // This ray is a discovery from the unmodified default seed. Multiple roots
-    // on it require full XYZ sampling and occur without a cave recipe.
-    const FVector Direction(-.11074766515651636, -.2132378901077726, .970703125);
-    bool WasSolid = true;
-    int32 Crossings = 0;
-    for (double Radius = 610.; Radius <= 890.; Radius += .5)
+    int32 MultiCrossingRays = 0;
+    int32 SingleCrossingRays = 0;
+    constexpr int32 RayCount = 512;
+    for (int32 Index = 0; Index < RayCount; ++Index)
     {
-        const bool Solid = StrongPlan->BaseVolume->Sample(Direction * Radius) < 0.;
-        Crossings += int32(Solid != WasSolid);
-        WasSolid = Solid;
+        const double Z = 1. - 2. * (Index + .5) / RayCount;
+        const double Angle = 2.399963229728653 * Index;
+        const double XY = FMath::Sqrt(1. - Z * Z);
+        const FVector Direction(FMath::Cos(Angle) * XY, FMath::Sin(Angle) * XY, Z);
+        bool WasSolid = true;
+        int32 Crossings = 0;
+        for (double Radius = 625.; Radius <= 875.; Radius += 1.)
+        {
+            const bool Solid = StrongPlan->BaseVolume->Sample(Direction * Radius) < 0.;
+            Crossings += int32(Solid != WasSolid);
+            WasSolid = Solid;
+        }
+        MultiCrossingRays += int32(Crossings >= 3);
+        SingleCrossingRays += int32(Crossings == 1);
     }
-    TestTrue(TEXT("The base volume alone creates multiple solid-air crossings"), Crossings >= 3);
+    AddInfo(FString::Printf(TEXT("Maximum Character: %d multi-crossing, %d single-crossing rays"),
+        MultiCrossingRays, SingleCrossingRays));
+    TestTrue(TEXT("Crag regions retain volumetric overhangs"), MultiCrossingRays > 0);
+    TestTrue(TEXT("Most of the body retains a single exterior crossing"), SingleCrossingRays > .8 * RayCount);
     TestFalse(TEXT("The multi-crossing fixture has no separate cave generator"), Strong.Caves.bEnabled);
+
+    const FVector Probe = FVector(-.11, -.21, .97).GetSafeNormal() * 760.;
+    const int32 Seeds[] = {0, 817, 529};
+    const double Anchors[] = {0., .15, .35, .55, .75, 1.};
+    for (const double Character : Anchors)
+    {
+        for (int32 Seed : Seeds)
+        {
+            auto Before = Original;
+            Before.BaseVolume.Seed = Seed;
+            Before.BaseVolume.ApplyCharacter(Character - .0001);
+            auto After = Before;
+            After.BaseVolume.ApplyCharacter(Character + .0001);
+            const auto Left = FCLPlanetCompiler::Compile(Before, Error);
+            const auto Right = FCLPlanetCompiler::Compile(After, Error);
+            if (!TestTrue(TEXT("Both sides of an anchor compile"), Left && Right)) return false;
+            for (int32 Index = 0; Index < 24; ++Index)
+            {
+                const FVector Position = FRotator(Index * 13., Index * 37., 0.).Vector() * (720. + Index * 2.);
+                TestTrue(TEXT("The density field is continuous across a Character anchor"),
+                    FMath::Abs(Left->BaseVolume->Sample(Position) - Right->BaseVolume->Sample(Position)) < .01);
+            }
+            TestEqual(TEXT("Changing Character retains the seed"), Before.BaseVolume.Seed, After.BaseVolume.Seed);
+        }
+    }
+
+    auto Legacy = Original;
+    Legacy.BaseVolume = FCLBaseVolumeSettings();
+    const auto LegacyPlan = FCLPlanetCompiler::Compile(Legacy, Error);
+    if (!TestTrue(TEXT("A recipe using the original volume profile compiles"), LegacyPlan && LegacyPlan->BaseVolume)) return false;
+    TestTrue(TEXT("The original profile retains its distinct field"),
+        LegacyPlan->BaseVolume->Sample(Probe) != StrongPlan->BaseVolume->Sample(Probe));
+
     FString Json;
     auto* Imported = NewObject<UCLPlanetRecipeAsset>();
     if (!TestTrue(TEXT("Schema 24 exports and imports"), Asset->ExportJsonString(Json, Error) && Imported->ImportRecipeJson(Json, Error)))
@@ -3741,13 +3793,13 @@ bool FCLVolumePlanetEditorTest::RunTest(const FString&)
     const auto ImportedPlan = FCLPlanetCompiler::Compile(Imported->Recipe, Error);
     if (!TestTrue(TEXT("Imported recipe retains its volume provider"), ImportedPlan && ImportedPlan->BaseVolume)) return false;
     TArray<FCLSceneShapeSample> Samples;
-    const FVector Probe = Direction * 760.;
     TestTrue(TEXT("Scene evaluates the authored density"), Scene->SampleShape({MakeArrayView(&Probe, 1)}, Samples, Error) && Samples.Num()==1);
     if (Samples.Num()==1)
         TestEqual(TEXT("JSON preserves density exactly"), ImportedPlan->BaseVolume->Sample(Probe), Samples[0].FieldMeters);
 
     auto Editor = MakeShared<FCLRecipeToolkit>();
     Editor->Open(Asset, EToolkitMode::Standalone, nullptr);
+    TestEqual(TEXT("Volume recipes open on the Planet page"), Editor->InspectorPage, 0);
     TestTrue(TEXT("Planet exposes a native Character slider"), Editor->VolumeSlider.IsValid());
     Editor->BeginVolumeDrag();
     Editor->SetVolumeCharacter(.25f);
@@ -3759,31 +3811,66 @@ bool FCLVolumePlanetEditorTest::RunTest(const FString&)
         FCLPlanetRecipe::StaticStruct()->CompareScriptStruct(&Original, &Asset->Recipe, 0));
     GEditor->RedoTransaction();
     TestEqual(TEXT("Redo restores the final setting"), Asset->Recipe.BaseVolume.Character, 1.);
-    Editor->SetVolumeCharacter(float(Original.BaseVolume.Character));
+    struct FCase
+    {
+        int32 Seed;
+        double Character;
+        bool bCutaway;
+    };
+    TArray<FCase> Cases;
+    for (int32 Seed : Seeds)
+    {
+        for (const double Character : Anchors)
+        {
+            Cases.Add({Seed, Character, false});
+            Cases.Add({Seed, Character, true});
+        }
+    }
 
     class FReview final : public IAutomationLatentCommand
     {
         FAutomationTestBase& Test;
         TSharedRef<FCLRecipeToolkit> Editor;
         TStrongObjectPtr<UCLPlanetRecipeAsset> Asset;
+        TArray<FCase> Cases;
         double Started = FPlatformTime::Seconds();
-        int32 Stage = 0;
+        int32 Index = 0;
     public:
-        FReview(FAutomationTestBase& InTest, TSharedRef<FCLRecipeToolkit> InEditor, UCLPlanetRecipeAsset* InAsset)
-            : Test(InTest), Editor(MoveTemp(InEditor)), Asset(InAsset) {}
+        FReview(FAutomationTestBase& InTest, TSharedRef<FCLRecipeToolkit> InEditor,
+            UCLPlanetRecipeAsset* InAsset, TArray<FCase> InCases)
+            : Test(InTest), Editor(MoveTemp(InEditor)), Asset(InAsset), Cases(MoveTemp(InCases))
+        {
+            Editor->Preview->CutawayOffsetMeters = -95.;
+            SelectCase();
+        }
+        void SelectCase()
+        {
+            const FCase& Case = Cases[Index];
+            Started = FPlatformTime::Seconds();
+            Editor->bGlobe = !Case.bCutaway;
+            auto Settings = Asset->Recipe.BaseVolume;
+            if (Settings.Seed == Case.Seed && Settings.Character == Case.Character)
+            {
+                Editor->Refresh();
+                return;
+            }
+            Settings.Seed = Case.Seed;
+            Settings.ApplyCharacter(Case.Character);
+            Test.TestTrue(TEXT("Planet accepts the review settings"), Editor->CommitVolume(Settings));
+        }
         bool Update() override
         {
-            const bool bCutaway = Stage == 2;
+            const FCase& Case = Cases[Index];
             const auto Close = [&]
             {
                 Asset->GetPackage()->SetDirtyFlag(false);
                 Editor->CloseWindow(EAssetEditorCloseReason::AssetEditorHostClosed);
                 return true;
             };
-            if (FPlatformTime::Seconds() - Started > 150.)
+            if (FPlatformTime::Seconds() - Started > 90.)
             {
-                Test.AddError(FString::Printf(TEXT("%s failed to publish: %s"),
-                    bCutaway ? TEXT("Cutaway") : TEXT("Globe"), *Editor->Status));
+                Test.AddError(FString::Printf(TEXT("%s failed to publish seed %d at Character %.2f: %s"),
+                    Case.bCutaway ? TEXT("Cutaway") : TEXT("Globe"), Case.Seed, Case.Character, *Editor->Status));
                 return Close();
             }
 
@@ -3794,28 +3881,29 @@ bool FCLVolumePlanetEditorTest::RunTest(const FString&)
                 GShaderCompilingManager->FinishAllCompilation();
                 return false;
             }
-            const bool Ready = bCutaway ? Editor->Preview->IsSurfaceReady(Plan) : Editor->Globe->IsSurfaceReady(Plan);
+            const bool Ready = Case.bCutaway ? Editor->Preview->IsSurfaceReady(Plan) : Editor->Globe->IsSurfaceReady(Plan);
             if (!Ready) return false;
-            auto* Native = bCutaway ? Editor->Preview->NativePreview.Get() : Editor->Globe->NativeForTesting();
-            if (!Test.TestTrue(TEXT("Current editor view publishes native VPP terrain"),
+            auto* Native = Case.bCutaway ? Editor->Preview->NativePreview.Get() : Editor->Globe->NativeForTesting();
+            if (!Test.TestTrue(TEXT("Current editor view publishes the requested native VPP terrain"),
                 Native && Native->UsesNativePresentation() && Plan->BaseVolume &&
-                Plan->SourceRecipe->BaseVolume.Character == (Stage == 0 ? .5 : 1.)))
+                Plan->SourceRecipe->BaseVolume.Seed == Case.Seed &&
+                Plan->SourceRecipe->BaseVolume.Character == Case.Character))
                 return Close();
 
             FVector Hit;
-            const bool bHit = bCutaway ? Native->PickSection(FVector(0,-200000,40000), FVector::YAxisVector, Hit)
+            const bool bHit = Case.bCutaway ? Native->PickSection(FVector(0,-200000,40000), FVector::YAxisVector, Hit)
                 : Native->PickGlobe(FVector(0,0,200000), -FVector::ZAxisVector, Hit);
             Test.TestTrue(TEXT("Native collision can pick the displayed geometry"), bHit);
             if (bHit)
             {
-                if (bCutaway)
+                if (Case.bCutaway)
                 {
                     Test.TestTrue(TEXT("Cutaway collision sits on the requested Cartesian plane"),
                         FMath::Abs(Hit.Y - Editor->Preview->CutawayOffsetMeters) < 2.);
                     Test.TestTrue(TEXT("The cut face exposes solid from the same field"), Plan->BaseVolume->Sample(Hit) < 0.);
                 }
                 else
-                    Test.TestTrue(TEXT("The native globe hits the compiled density boundary"), FMath::Abs(Plan->BaseVolume->Sample(Hit)) < 2.);
+                    Test.TestTrue(TEXT("The globe hits the compiled density boundary"), FMath::Abs(Plan->BaseVolume->Sample(Hit)) < 2.);
             }
 
             TArray<FColor> Pixels;
@@ -3823,40 +3911,34 @@ bool FCLVolumePlanetEditorTest::RunTest(const FString&)
             const auto Tab = Editor->GetTabManager()->FindExistingLiveTab(FCLRecipeToolkit::SectionTab);
             if (Test.TestTrue(TEXT("Planet view renders"), Tab && FSlateApplication::Get().TakeScreenshot(Tab->GetContent(), Pixels, Size)))
             {
-                const FString Folder = FPaths::ProjectSavedDir() / TEXT("Verification/base-volume");
+                const FString Folder = FPaths::ProjectSavedDir() / TEXT("Verification/base-volume-character");
                 IFileManager::Get().MakeDirectory(*Folder, true);
                 TArray64<uint8> Png;
                 FImageUtils::PNGCompressImageArray(Size.X, Size.Y, Pixels, Png);
-                const TCHAR* Name = bCutaway ? TEXT("cutaway.png") :
-                    Stage == 0 ? TEXT("globe.png") : TEXT("globe-maximum.png");
+                const FString Name = FString::Printf(TEXT("seed-%d-character-%03d-%s.png"), Case.Seed,
+                    FMath::RoundToInt(Case.Character * 100.), Case.bCutaway ? TEXT("cutaway") : TEXT("globe"));
                 Test.TestTrue(TEXT("Planet review image saves"), FFileHelper::SaveArrayToFile(Png, *(Folder / Name)));
             }
 
-            if (bCutaway)
+            if (++Index < Cases.Num())
             {
-                if (FParse::Param(FCommandLine::Get(), TEXT("KeepBaseVolumeReview")))
-                {
-                    Editor->bGlobe = true;
-                    Editor->SetVolumeCharacter(.5f);
-                    Asset->GetPackage()->SetDirtyFlag(false);
-                    return true;
-                }
-                return Close();
-            }
-            Started = FPlatformTime::Seconds();
-            ++Stage;
-            if (Stage == 1)
-            {
-                Editor->SetVolumeCharacter(1.f);
+                SelectCase();
                 return false;
             }
-            Editor->Preview->CutawayOffsetMeters = -160.;
-            Editor->bGlobe = false;
-            Editor->Refresh();
-            return false;
+            if (FParse::Param(FCommandLine::Get(), TEXT("KeepBaseVolumeReview")))
+            {
+                Editor->bGlobe = true;
+                auto Settings = Asset->Recipe.BaseVolume;
+                Settings.Seed = 0;
+                Settings.ApplyCharacter(.55);
+                Editor->CommitVolume(Settings);
+                Asset->GetPackage()->SetDirtyFlag(false);
+                return true;
+            }
+            return Close();
         }
     };
-    FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FReview>(*this, Editor, Asset));
+    FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FReview>(*this, Editor, Asset, MoveTemp(Cases)));
     return !HasAnyErrors();
 }
 }
