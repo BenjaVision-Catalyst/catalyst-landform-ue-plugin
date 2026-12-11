@@ -11,7 +11,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCLRigidActorPresentationTest,"Catalyst.Landfor
 bool FCLRigidActorPresentationTest::RunTest(const FString&)
 {
     UWorld* World=GEditor->GetEditorWorldContext().World();
-    auto* Source=World->SpawnActor<AActor>();
+    UPackage* Package = World->GetPackage();
+    const bool bInitiallyDirty = Package->IsDirty();
+    FActorSpawnParameters Spawn;
+    Spawn.ObjectFlags |= RF_Transient;
+    auto* Source = World->SpawnActor<AActor>(Spawn);
     auto* Root=NewObject<USceneComponent>(Source);Source->SetRootComponent(Root);Root->SetMobility(EComponentMobility::Movable);Root->RegisterComponent();
     auto* Mesh=NewObject<UStaticMeshComponent>(Source);Source->AddInstanceComponent(Mesh);Mesh->SetupAttachment(Root);
     Mesh->SetStaticMesh(LoadObject<UStaticMesh>(nullptr,TEXT("/Engine/BasicShapes/Cube.Cube")));
@@ -40,8 +44,25 @@ bool FCLRigidActorPresentationTest::RunTest(const FString&)
         TestTrue(TEXT("Retirement restores main pass"),bool(Mesh->bRenderInMainPass));
         TestTrue(TEXT("Retirement restores shadows"),bool(Mesh->CastShadow));
     }
+    {
+        const FTransform Pose = Source->GetActorTransform();
+        const FTransform Mapping(FRotator(0., 30., 0.), FVector(1200., -340., 25.));
+        auto Mapped = FCLRigidActorPresentation::TryCreate(*Source, Error, false);
+        TestTrue(TEXT("A second view can follow the same source"), Mapped.IsValid());
+        if (Mapped)
+        {
+            TestTrue(TEXT("Source keeps rendering for other views"), bool(Mesh->bRenderInMainPass));
+            TestTrue(TEXT("The copy accepts a portal mapping"), Mapped->UpdateMapped(P, Mapping, Error));
+            FVector Expected;
+            TestTrue(TEXT("The receiving pose is in the chart"), P.TryProjectPosition((Pose * Mapping).GetLocation(), Expected));
+            TestTrue(TEXT("The copy follows the mapped pose"), Mapped->GetVisualActor()->GetActorLocation().Equals(Expected, .001));
+            TestTrue(TEXT("Mapped rendering preserves the native transform"), Source->GetActorTransform().Equals(Pose, 0.));
+        }
+    }
     if(!Error.IsEmpty())AddError(Error);
-    Source->Destroy();return true;
+    Source->Destroy();
+    Package->SetDirtyFlag(bInitiallyDirty);
+    return true;
 }
 
 #include "Presentation/CLPlanetCurvature.h"

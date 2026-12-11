@@ -15,14 +15,18 @@ struct FCLRigidActorPresentation::FImpl
     {
         TWeakObjectPtr<UMeshComponent> Source, Copy;
         bool MainPass=true, DepthPass=true, Shadow=true;
+        bool bFollowGroomAttachment = false;
+        bool bUseGroomSkinSpace = false;
+        uint64 LastGroomUpdate = MAX_uint64;
         EVisibilityBasedAnimTickOption AnimTick=EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
     };
     TWeakObjectPtr<AActor> Source, Actor;
     TArray<FVisual> Visuals;
     double NextDiscovery=0;
+    bool bReplaceSource = true;
     void Restore(FVisual& V)
     {
-        if(auto* C=V.Source.Get())
+        if(auto* C=V.Source.Get(); C && bReplaceSource)
         {
             C->SetRenderInMainPass(V.MainPass);C->SetRenderInDepthPass(V.DepthPass);C->SetCastShadow(V.Shadow);
             if(auto* S=Cast<USkeletalMeshComponent>(C))S->VisibilityBasedAnimTickOption=V.AnimTick;
@@ -33,7 +37,22 @@ struct FCLRigidActorPresentation::FImpl
     {
         auto* RootSource=Source.Get();auto* Owner=Actor.Get();
         if(!RootSource||!Owner){Error=TEXT("Rigid presentation source retired");return false;}
-        TArray<AActor*> Actors{RootSource};RootSource->GetAttachedActors(Actors,false,true);
+        TArray<AActor*> Actors{RootSource};
+        TArray<AActor*> Attached;
+        RootSource->GetAttachedActors(Attached, true, true);
+        for (AActor* Candidate : Attached)
+        {
+            // Follow actual component attachments. Stale child lists may also
+            // contain actors from earlier attachment or movement-base changes.
+            for (AActor* Parent = Candidate->GetAttachParentActor(); Parent; Parent = Parent->GetAttachParentActor())
+            {
+                if (Parent == RootSource)
+                {
+                    Actors.Add(Candidate);
+                    break;
+                }
+            }
+        }
         for(auto* A:Actors)
         {
             TInlineComponentArray<UMeshComponent*> Components(A);
@@ -62,6 +81,21 @@ struct FCLRigidActorPresentation::FImpl
                     const auto* Original=CastChecked<UGroomComponent>(C);
                     Groom->GroomGroupsDesc=Original->GroomGroupsDesc;
                     Groom->SimulationSettings=Original->SimulationSettings;
+                    if (!bReplaceSource)
+                    {
+                        // Keep the groom's guide deformation in both views, but
+                        // evaluate it relative to the same head pose. World
+                        // forces and portal motion would bend the copies differently.
+                        auto& Settings = Groom->SimulationSettings;
+                        Settings.SolverSettings.bEnableSimulation = !Settings.bOverrideSettings
+                            || Settings.SolverSettings.bEnableSimulation;
+                        Settings.bOverrideSettings = true;
+                        Settings.SimulationSetup.bLocalSimulation = true;
+                        Settings.SimulationSetup.LinearVelocityScale = 0.f;
+                        Settings.SimulationSetup.AngularVelocityScale = 0.f;
+                        Settings.ExternalForces.GravityVector = FVector::ZeroVector;
+                        Settings.ExternalForces.AirVelocity = FVector::ZeroVector;
+                    }
                 }
                 const auto& Data=C->GetCustomPrimitiveData().Data;
                 if(!Data.IsEmpty())Copy->SetCustomPrimitiveDataFloatArray(0,Data);
@@ -81,9 +115,17 @@ struct FCLRigidActorPresentation::FImpl
                 Copy->SetSimulatePhysics(false);Copy->SetCanEverAffectNavigation(false);
                 Owner->AddInstanceComponent(Copy);
                 FVisual V;V.Source=C;V.Copy=Copy;V.MainPass=C->bRenderInMainPass;V.DepthPass=C->bRenderInDepthPass;V.Shadow=C->CastShadow;
-                if(auto* Skin=Cast<USkeletalMeshComponent>(C))
-                {V.AnimTick=Skin->VisibilityBasedAnimTickOption;Skin->VisibilityBasedAnimTickOption=EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;}
-                C->SetRenderInMainPass(false);C->SetRenderInDepthPass(false);C->SetCastShadow(false);
+                if (bReplaceSource)
+                {
+                    if (auto* Skin = Cast<USkeletalMeshComponent>(C))
+                    {
+                        V.AnimTick = Skin->VisibilityBasedAnimTickOption;
+                        Skin->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+                    }
+                    C->SetRenderInMainPass(false);
+                    C->SetRenderInDepthPass(false);
+                    C->SetCastShadow(false);
+                }
                 Visuals.Add(V);
             }
         }
@@ -91,11 +133,31 @@ struct FCLRigidActorPresentation::FImpl
         for(auto& V:Visuals)if(auto* C=V.Copy.Get();C&&!C->IsRegistered())
         {
             auto* Original=V.Source.Get();auto* Parent=Original?Original->GetAttachParent():nullptr;
-            if(auto* Link=Visuals.FindByPredicate([&](const FVisual& P){return P.Source.Get()==Parent;}))
-                C->SetupAttachment(Link->Copy.Get(),Original->GetAttachSocketName());
+            if (auto* Link = Visuals.FindByPredicate([&](const FVisual& P){return P.Source.Get() == Parent;}))
+            {
+                C->SetupAttachment(Link->Copy.Get(), Original->GetAttachSocketName());
+                if (auto* Groom = Cast<UGroomComponent>(C); !bReplaceSource && Groom)
+                {
+                    // A bound groom already follows the face skin. Keep its
+                    // presentation in that space so the facial attachment
+                    // cannot introduce separate motion at the portal.
+                    V.bUseGroomSkinSpace = Groom->BindingAsset && Groom->GroomAsset
+                        && Groom->GroomAsset->GetBindingType(0, 0) == EGroomBindingType::Skinning;
+                    if (V.bUseGroomSkinSpace)
+                    {
+                        Groom->AttachmentName.Reset();
+                        C->SetupAttachment(Link->Copy.Get());
+                    }
+                    C->SetAbsolute(false, false, false);
+                    C->SetRelativeTransform(V.bUseGroomSkinSpace ? FTransform::Identity : Original->GetRelativeTransform());
+                    V.bFollowGroomAttachment = true;
+                }
+            }
             // Disabled-animation meshes must allocate their own reference buffers
             // during registration before becoming followers (UE 5.8 ResetToRefPose).
             C->RegisterComponent();
+            if (V.bFollowGroomAttachment)
+                C->SetComponentTickEnabled(false);
             if(auto* Skin=Cast<USkeletalMeshComponent>(C))
                 Skin->SetLeaderPoseComponent(CastChecked<USkeletalMeshComponent>(Original),true,false);
         }
@@ -103,10 +165,11 @@ struct FCLRigidActorPresentation::FImpl
     }
 };
 FCLRigidActorPresentation::FCLRigidActorPresentation():Impl(MakeUnique<FImpl>()){}
-TUniquePtr<FCLRigidActorPresentation> FCLRigidActorPresentation::TryCreate(AActor& Source,FString& Error)
+TUniquePtr<FCLRigidActorPresentation> FCLRigidActorPresentation::TryCreate(AActor& Source,FString& Error,bool bReplaceSource)
 {
     if(!Source.GetWorld()||Source.IsActorBeingDestroyed()){Error=TEXT("Rigid presentation needs a live world actor");return nullptr;}
     TUniquePtr<FCLRigidActorPresentation> P(new FCLRigidActorPresentation());P->Impl->Source=&Source;
+    P->Impl->bReplaceSource = bReplaceSource;
     FActorSpawnParameters Params;Params.ObjectFlags|=RF_Transient;Params.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
     auto* Actor=Source.GetWorld()->SpawnActor<AActor>(AActor::StaticClass(),FTransform::Identity,Params);P->Impl->Actor=Actor;
     if(!Actor){Error=TEXT("Cannot create visual presentation actor");return nullptr;}
@@ -122,13 +185,20 @@ FCLRigidActorPresentation::~FCLRigidActorPresentation()
 }
 bool FCLRigidActorPresentation::Update(const FCLPlanetProjection& Projection,FString& Error)
 {
+    return UpdateMapped(Projection, FTransform::Identity, Error);
+}
+
+bool FCLRigidActorPresentation::UpdateMapped(const FCLPlanetProjection& Projection, const FTransform& Mapping, FString& Error)
+{
     auto* Source=Impl->Source.Get();if(!Source||Source->IsActorBeingDestroyed()){Error=TEXT("Rigid presentation source retired");return false;}
     const double Now=Source->GetWorld()->GetTimeSeconds();
     for(int32 I=Impl->Visuals.Num()-1;I>=0;--I)if(!Impl->Visuals[I].Source.IsValid()||!Impl->Visuals[I].Copy.IsValid())
     {Impl->Restore(Impl->Visuals[I]);Impl->Visuals.RemoveAt(I);}
     if(Now>=Impl->NextDiscovery){if(!Impl->Discover(Error))return false;Impl->NextDiscovery=Now+.25;}
     const auto Canonical=Source->GetActorTransform();FVector Position=FVector::ZeroVector;FQuat Rotation=FQuat::Identity;
-    const bool Inside=FCLPresentationTransform::TryProjectCamera(Projection,Canonical.GetLocation(),Canonical.GetRotation(),Position,Rotation);
+    const FTransform Mapped = Canonical * Mapping;
+    const bool Inside = FCLPresentationTransform::TryProjectCamera(
+        Projection, Mapped.GetLocation(), Mapped.GetRotation(), Position, Rotation);
     const FTransform Presented(Rotation,Position,Canonical.GetScale3D());
     if(Inside)Impl->Actor->SetActorTransform(Presented);
     for(auto& V:Impl->Visuals)
@@ -136,8 +206,33 @@ bool FCLRigidActorPresentation::Update(const FCLPlanetProjection& Projection,FSt
         auto* C=V.Source.Get();auto* Copy=V.Copy.Get();if(!C||!Copy)continue;
         Copy->SetVisibility(C->IsVisible(),false);Copy->SetHiddenInGame(!Inside||C->bHiddenInGame||C->GetOwner()->IsHidden(),false);
         if(!Inside)continue;
+        if (!Impl->bReplaceSource)
+        {
+            // The two portal views share appearance updates, including dynamic face materials.
+            for (int32 Index = 0; Index < C->GetNumMaterials(); ++Index)
+            {
+                UMaterialInterface* Material = C->GetMaterial(Index);
+                if (Copy->GetMaterial(Index) != Material)
+                    Copy->SetMaterial(Index, Material);
+            }
+        }
         // One rigid frame for the whole assembly preserves body/clothing/hair/equipment relationships.
-        Copy->SetWorldTransform(C->GetComponentTransform().GetRelativeTransform(Canonical)*Presented,false,nullptr,ETeleportType::TeleportPhysics);
+        if (V.bFollowGroomAttachment)
+        {
+            auto* Groom = CastChecked<UGroomComponent>(Copy);
+            if (!V.bUseGroomSkinSpace)
+                Groom->SetRelativeTransform(C->GetRelativeTransform());
+            if (V.LastGroomUpdate != GFrameCounter)
+            {
+                // Swap the groom's skinning buffers after publishing its face
+                // pose. The normal tick runs before the portal projection.
+                Groom->TickComponent(0.f, LEVELTICK_All, &Groom->PrimaryComponentTick);
+                V.LastGroomUpdate = GFrameCounter;
+            }
+        }
+        else
+            Copy->SetWorldTransform(C->GetComponentTransform().GetRelativeTransform(Canonical) * Presented,
+                false, nullptr, ETeleportType::TeleportPhysics);
         if(auto* Skin=Cast<USkeletalMeshComponent>(Copy))
         {
             const auto* Original=CastChecked<USkeletalMeshComponent>(C);
@@ -151,5 +246,14 @@ bool FCLRigidActorPresentation::Update(const FCLPlanetProjection& Projection,FSt
     if(!Source->GetActorTransform().Equals(Canonical,0)){Error=TEXT("Presentation changed canonical actor pose");return false;}
     Error.Reset();return true;
 }
+void FCLRigidActorPresentation::GetSourcePrimitives(TArray<TWeakObjectPtr<UPrimitiveComponent>>& Out) const
+{
+    for (const auto& Visual : Impl->Visuals)
+    {
+        if (auto* Source = Visual.Source.Get())
+            Out.AddUnique(Source);
+    }
+}
+
 int32 FCLRigidActorPresentation::NumVisuals()const{return Impl->Visuals.Num();}
 AActor* FCLRigidActorPresentation::GetVisualActor()const{return Impl->Actor.Get();}
