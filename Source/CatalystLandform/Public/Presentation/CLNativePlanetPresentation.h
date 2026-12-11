@@ -39,6 +39,9 @@ public:
     void RemoveActorScenery(AActor& Actor);
     bool IsCurrentState() const;
     bool Tick(const FVector &Anchor, double Elapsed, bool bMeasure, FString &Error);
+    /** Publish a second render chart during Draw, then restore the main chart and its motion history. */
+    bool WithRenderView(const FVector& Anchor, double Curvature,
+        TFunctionRef<bool(const FCLPlanetProjection&)> Draw, FString& Error);
     bool SetCurvature(double Value);
     bool GetCurrentProjection(FCLPlanetProjection &Out) const;
     void WriteReport(FJsonObject &Report) const;

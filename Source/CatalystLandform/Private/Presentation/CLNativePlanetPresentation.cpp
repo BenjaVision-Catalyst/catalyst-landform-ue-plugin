@@ -1123,6 +1123,56 @@ bool FCLNativePlanetPresentation::GetCurrentProjection(FCLPlanetProjection &Out)
     return FCLPlanetProjection::TryCreate(S, Out);
 }
 
+bool FCLNativePlanetPresentation::WithRenderView(const FVector& Anchor, double Curvature,
+    TFunctionRef<bool(const FCLPlanetProjection&)> Draw, FString& Error)
+{
+    TRACE_CPUPROFILER_EVENT_SCOPE(CLProjection_AdditionalRenderView);
+    auto& I = *Impl;
+    const FVector Direction = Anchor.GetSafeNormal();
+    if (!I.bInitialized || !I.bWorldAnchored || !I.bContractValid || !IsCurrentState()
+        || Direction.IsNearlyZero() || Direction.ContainsNaN() || !FMath::IsFinite(Curvature)
+        || Curvature < 0. || Curvature > 1.)
+    {
+        Error = TEXT("Additional render view requires a live world-anchored planet chart");
+        return false;
+    }
+
+    const auto Publish = [&I](FString& Why)
+    {
+        I.Visible = 0;
+        for (auto& Mesh : I.Meshes)
+        {
+            I.Present(Mesh);
+            I.Visible += Mesh.bWasShown;
+        }
+        I.UpdateTerrainCoverage();
+        return I.PresentPrimitives(Why);
+    };
+    const double Arc = I.MaxArcRadians;
+    const double Ratio = (Curvature == 0. ? 1. : FMath::Sin(Curvature * Arc) / (Curvature * Arc)) /
+        (FMath::Sin(Arc) / Arc);
+    bool bDrawn = false;
+    {
+        TGuardValue<FVector> CurrentAnchor(I.CurrentAnchor, Direction);
+        TGuardValue<FVector> PreviousAnchor(I.PreviousAnchor, Direction);
+        TGuardValue<double> CurrentCurvature(I.CurrentCurvature, Curvature);
+        TGuardValue<double> PreviousCurvature(I.PreviousCurvature, Curvature);
+        TGuardValue<double> CurrentRatio(I.CurrentRatio, Ratio);
+        TGuardValue<double> PreviousRatio(I.PreviousRatio, Ratio);
+        FCLPlanetProjection View;
+        bDrawn = GetCurrentProjection(View) && Publish(Error) && Draw(View);
+    }
+    FString RestoreError;
+    if (!Publish(RestoreError))
+    {
+        I.bContractValid = false;
+        I.LifecycleError = RestoreError;
+        Error = MoveTemp(RestoreError);
+        return false;
+    }
+    return bDrawn;
+}
+
 bool FCLNativePlanetPresentation::SetCurvature(double Value)
 {
     if (!FMath::IsFinite(Value) || Value < 0 || Value > 1)
