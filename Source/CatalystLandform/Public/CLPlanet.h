@@ -7,6 +7,7 @@
 #include "CLPlanet.generated.h"
 
 class FCLGroundSurfaceSampler;
+struct FCLTerrainEditState;
 class UVoxelStampComponent;
 class UVoxelVolumeLayer;
 class UArrowComponent;
@@ -37,6 +38,8 @@ public:
     /** Standalone runtime subtraction. The box is in body metres, with full edge lengths.
      * True means queued. Collision and the exposed material must be queried again. */
     bool RemoveTerrainBox(const FVector& CenterMeters, const FVector& SizeMeters, const FQuat& Rotation);
+    int32 GetTerrainEditCount() const;
+    int32 GetExcavationRegionCount() const;
     bool IsTerrainEditPending() const { return PendingTerrainEdits > 0; }
     UFUNCTION(BlueprintPure, Category="Landform|Editing")
     int32 GetPendingTerrainEdits() const { return PendingTerrainEdits; }
@@ -100,6 +103,7 @@ public:
     virtual void BeginPlay() override;
 
 private:
+    TSharedPtr<FCLTerrainEditState> TerrainEdits;
     int32 PendingTerrainEdits = 0;
     bool bRestoreTerrainWaitForPCG = false;
     TSharedPtr<const FCLCompiledPlanetRecipe> ApplyingRecipePlan;
