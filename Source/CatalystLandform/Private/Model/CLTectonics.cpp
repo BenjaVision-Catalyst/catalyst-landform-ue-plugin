@@ -171,18 +171,20 @@ FCLRockDeformation FCLCompiledTectonics::SampleRockDeformation(const FVector& Di
     return Out;
 }
 
-double FCLCompiledTectonics::SampleState(const FState& S,const FVector& D) const
+double FCLCompiledTectonics::SampleState(const FState& S, const FVector& Warped, double Broad, double Detail, double Fine) const
 {
-    if(S.Boundaries.IsEmpty())return 0;
-    const FVector P=NoiseRotation.RotateVector(D);
-    auto Noise=[&](const FVector& V){return double(FMath::PerlinNoise3D(V+NoiseOffset));};
-    const FVector Warped=WarpDirection(D);
-    const double Broad=Noise(P*5.7),Detail=Noise(P*17.3),Fine=Noise(P*37.1);
+    if (S.Boundaries.IsEmpty()) return 0.;
     const double Width=Controls.BeltWidth*(1.05+.55*Broad);
     // A nonperiodic envelope leaves broad saddles and uneven massifs, rather than
     // equally spaced beads along a cord. Small ridges stay inside the broad belt.
     const double Segmentation=.55+.45*Smooth(.5+Broad);
     const double Texture=.72+Controls.Roughness*(.5*FMath::Abs(Detail)+.22*FMath::Abs(Fine));
+    // Belt is exactly zero at three scales. Perlin and tanh are in [-1, 1],
+    // so even the most displaced ridge ends within 2.9 widths. The widest
+    // centred terms are flexure (1.8) and the crust-dependent massif. Leave
+    // a small margin so the early rejection stays outside the exact cutoff.
+    const double MassifScale = 1.2 + Controls.CrustThickness * 24.;
+    const double SupportSquared = FMath::Square(Width * (3. * FMath::Max(1.8, MassifScale) + .01));
     double H=0;
     for(const auto& E:S.Boundaries)
     {
@@ -193,6 +195,7 @@ double FCLCompiledTectonics::SampleState(const FState& S,const FVector& D) const
         double Along=0;
         if(FVector::DotProduct(Projected,E.Mid)<E.HalfCos)
             Along=FMath::Min((Projected-E.Start).SizeSquared(),(Projected-E.End).SizeSquared());
+        if (FMath::Square(Signed) + Along > SupportSquared) continue;
         auto Belt=[&](double Offset,double Scale)
         {
             const double Q=(FMath::Square(Signed-Offset)+Along)/FMath::Square(Width*Scale);
@@ -223,7 +226,7 @@ double FCLCompiledTectonics::SampleState(const FState& S,const FVector& D) const
             double Feature=0;
             if(Con>0)
             {
-                const double Massif=Belt(Width*Detail*.5,.8)*.22*Texture+Belt(0,1.2+Controls.CrustThickness*24)*.16+Folds;
+                const double Massif=Belt(Width*Detail*.5,.8)*.22*Texture+Belt(0,MassifScale)*.16+Folds;
                 const double Margin=Controls.ArcStrength*Belt(Side*Width*.9,.55)*(.21+.13*C)*Texture-
                     Controls.TrenchStrength*Belt(-Side*Width*.8,.40)*.20+Folds*.60;
                 Feature+=Drive*(Collision*Controls.CollisionStrength*Massif+(1-Collision)*Margin);
@@ -239,15 +242,24 @@ double FCLCompiledTectonics::SampleState(const FState& S,const FVector& D) const
 }
 double FCLCompiledTectonics::SampleDeltaMeters(const FVector& Direction) const
 {
-    if(!HasEffect())return 0;
-    const FVector D=Direction.GetSafeNormal();
-    const double Crust=0;
-    const double LowDelta=SampleState(Lower,D);
-    const double HighDelta=Upper.Plates.IsEmpty()?LowDelta:(SampleState(Upper,D));
-    const double Interior=Controls.InteriorRelief*(.25)*FMath::PerlinNoise3D(NoiseRotation.RotateVector(D)*Controls.InteriorFrequency+NoiseOffset);
-    const double Boundary=FMath::Lerp(LowDelta,HighDelta,Controls.PlateTransition);
-    const double Raw=SpanMeters*(Crust+Interior+(Boundary));
-    return MaximumDeltaMeters*FMath::Tanh(Raw/MaximumDeltaMeters);
+    if (!HasEffect()) return 0.;
+    const FVector D = Direction.GetSafeNormal();
+    const FVector P = NoiseRotation.RotateVector(D);
+    double Boundary = 0.;
+    if (!Lower.Boundaries.IsEmpty() || !Upper.Boundaries.IsEmpty())
+    {
+        // Both plate layouts sample the same direction and noise domain.
+        const FVector Warped = WarpDirection(D);
+        const double Broad = FMath::PerlinNoise3D(P * 5.7 + NoiseOffset);
+        const double Detail = FMath::PerlinNoise3D(P * 17.3 + NoiseOffset);
+        const double Fine = FMath::PerlinNoise3D(P * 37.1 + NoiseOffset);
+        const double Low = SampleState(Lower, Warped, Broad, Detail, Fine);
+        const double High = Upper.Plates.IsEmpty() ? Low : SampleState(Upper, Warped, Broad, Detail, Fine);
+        Boundary = FMath::Lerp(Low, High, Controls.PlateTransition);
+    }
+    const double Interior = Controls.InteriorRelief * .25 * FMath::PerlinNoise3D(P * Controls.InteriorFrequency + NoiseOffset);
+    const double Raw = SpanMeters * (Interior + Boundary);
+    return MaximumDeltaMeters * FMath::Tanh(Raw / MaximumDeltaMeters);
 }
 
 bool FCLCompiledTectonics::HasEffect() const

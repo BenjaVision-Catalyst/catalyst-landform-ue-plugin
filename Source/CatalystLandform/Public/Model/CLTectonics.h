@@ -95,5 +95,5 @@ private:
     FQuat NoiseRotation=FQuat::Identity;
     FVector NoiseOffset=FVector::ZeroVector;
     FVector WarpDirection(const FVector&) const;
-    double SampleState(const FState& State,const FVector& D) const;
+    double SampleState(const FState& State, const FVector& Warped, double Broad, double Detail, double Fine) const;
 };
