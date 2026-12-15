@@ -161,7 +161,7 @@ struct FCLTerrainEditState
     // Only consider small pieces bordering the new excavation. Anything
     // connected to the edge of the inspection window is supported. An
     // attached spur must be a single sample flanked by actual cuts.
-    void Clean(const FIntVector& Low, const FIntVector& Size, TArrayView<const uint8> Solid,
+    void Clean(const FIntVector& Low, const FIntVector& Size, TArrayView<uint8> Solid,
         TArrayView<const uint8> Fresh, TArray<FIntVector>& Fragments)
     {
         const int32 Plane = Size.X * Size.Y;
@@ -174,27 +174,9 @@ struct FCLTerrainEditState
         };
         TBitArray<> Seen(false, Solid.Num());
         TArray<int32> Group;
-        for (int32 I = 0; I < Solid.Num(); ++I)
+        const auto CheckIsland = [&](int32 I)
         {
-            if (!Solid[I] || Boundary(I)) continue;
-            int32 Supports = 0;
-            bool bFresh = false;
-            for (const int32 Delta : Stride)
-            {
-                Supports += Solid[I + Delta];
-                bFresh |= Fresh[I + Delta] != 0;
-            }
-            if (!bFresh) continue;
-            if (Supports <= 2)
-            {
-                int32 Pairs = 0;
-                for (const int32 Delta : {1, Size.X, Plane})
-                {
-                    Pairs += Removed(Cell(I + Delta)) && Removed(Cell(I - Delta));
-                }
-                if (Pairs >= 2 || (Pairs == 1 && Supports <= 1)) Fragments.AddUnique(Cell(I));
-            }
-            if (Seen[I]) continue;
+            if (!Solid[I] || Seen[I] || Boundary(I)) return;
             Group.Reset();
             Group.Add(I);
             Seen[I] = true;
@@ -219,8 +201,47 @@ struct FCLTerrainEditState
             {
                 for (const int32 Index : Group) Fragments.AddUnique(Cell(Index));
             }
+        };
+        TArray<int32> Trims;
+        for (int32 I = 0; I < Solid.Num(); ++I)
+        {
+            if (!Solid[I] || Boundary(I)) continue;
+            int32 Supports = 0;
+            bool bFresh = false;
+            for (const int32 Delta : Stride)
+            {
+                Supports += Solid[I + Delta];
+                bFresh |= Fresh[I + Delta] != 0;
+            }
+            if (!bFresh) continue;
+            if (Supports <= 2)
+            {
+                int32 Pairs = 0;
+                for (const int32 Delta : {1, Size.X, Plane})
+                {
+                    Pairs += Removed(Cell(I + Delta)) && Removed(Cell(I - Delta));
+                }
+                if (Pairs >= 2 || (Pairs == 1 && Supports <= 1)) Trims.Add(I);
+            }
+            CheckIsland(I);
         }
-        // No recursive erosion. The next edit must expose a new neighbour.
+
+        // A thin support can connect a slab to the wall during the first
+        // flood. Remove all such supports together before checking again.
+        if (!Trims.IsEmpty())
+        {
+            for (const int32 I : Trims)
+            {
+                Solid[I] = 0;
+                Fragments.AddUnique(Cell(I));
+            }
+            Seen.Init(false, Solid.Num());
+            for (const int32 I : Trims)
+            {
+                for (const int32 Delta : Stride) CheckIsland(I + Delta);
+            }
+        }
+        // The second flood never trims again. Publish both sets together.
         const double Spacing = Step * FRegionShape::Divisions;
         for (const FIntVector& P : Fragments)
         {
@@ -440,6 +461,42 @@ bool FCLFragmentTest::RunTest(const FString&)
     TestTrue(TEXT("Spur"), Edits.Removed({3,4,3}));
     TestFalse(TEXT("Old isolated sample preserved"), Edits.Removed({1,1,3}));
     TestFalse(TEXT("Wall preserved"), Edits.Removed({3,5,3}));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCLSlabTest, "Landform.Excavation.DetachedSlab",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FCLSlabTest::RunTest(const FString&)
+{
+    // FirstPlanet at (-10550, 31700, 128400) cm. Restore the inferred
+    // one-sample bridge B between the captured 2x2 slab and the wall.
+    const char* Rows[] = {
+        ".......", ".......", ".......", ".......", ".......", ".......",
+        "......X", ".......", "..XXBX.", "..XX.XX", "......X", "......X",
+        "......X", ".......", ".......", ".......", ".......", "......."
+    };
+    const FIntVector Low(-213, 632, 2567);
+    const FIntVector Size(7, 6, 3);
+    FCLTerrainEditState Edits;
+    Edits.Step = 12.5;
+    TArray<uint8> Solid, Fresh;
+    VisitBox(FIntVector::ZeroValue, Size - FIntVector(1), [&](const FIntVector& I)
+    {
+        Solid.Add(Rows[I.Y + Size.Y * I.Z][I.X] != '.');
+        Fresh.Add(I == FIntVector(4,2,2));
+        if (!Solid.Last()) Edits.Subtract(FVector(Low + I) * 50., FVector(27.5), FQuat::Identity);
+    });
+    TArray<FIntVector> Fragments;
+    Edits.Clean(Low, Size, Solid, Fresh, Fragments);
+    TestEqual(TEXT("One bridge and four detached samples"), Fragments.Num(), 5);
+    for (int32 X : {2,3})
+    for (int32 Y : {2,3})
+    {
+        TestTrue(TEXT("Slab cleared"), Edits.Removed(Low + FIntVector(X,Y,1)));
+    }
+    TestTrue(TEXT("Bridge trimmed"), Edits.Removed(Low + FIntVector(4,2,1)));
+    TestFalse(TEXT("Wall tip survives"), Edits.Removed(Low + FIntVector(5,2,1)));
     return true;
 }
 #endif
