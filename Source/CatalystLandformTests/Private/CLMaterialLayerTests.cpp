@@ -106,6 +106,37 @@ bool FCLRuntimeTileParity::RunTest(const FString&)
             }
         }
     }
+    // Shift the request by one 4-cubed group. The second rectangle has
+    // both warm and cold samples. Repeat with a different lattice and pose.
+    const FVector GridStart(-450., -450., 200. * FMath::FloorToDouble(Start.Z / 200.) - 50.);
+    const auto CheckGrid = [&](FVector Origin, FIntVector Extent, float Step, FVector Offset)
+    {
+        const int32 Num = Extent.X * Extent.Y * Extent.Z;
+        FVoxelVolumeTransform Transform;
+        Transform.Position = Offset;
+        TVoxelArray<float> Expected, Actual;
+        Expected.Init(FVoxelUtilities::NaNf(), Num);
+        Actual.Init(FVoxelUtilities::NaNf(), Num);
+        Serial->Apply(FVoxelVolumeBulkQuery::Create(Query, Expected, Origin, Extent, Step), Transform);
+        Runtime->Apply(FVoxelVolumeBulkQuery::Create(Query, Actual, Origin, Extent, Step), Transform);
+        for (int32 I = 0; I < Num; ++I)
+        {
+            if (Actual[I] != Expected[I])
+            {
+                AddError(FString::Printf(TEXT("Overlapping tile differs at %d of %d"), I, Num));
+                return false;
+            }
+        }
+        return true;
+    };
+    const FIntVector Rectangle(20, 12, 20);
+    if (!CheckGrid(GridStart, Rectangle, 50.f, FVector::ZeroVector)
+        || !CheckGrid(GridStart + FVector(200, 0, -200), Rectangle, 50.f, FVector::ZeroVector)
+        || !CheckGrid(GridStart, FIntVector(12, 4, 4), 50.f, FVector::ZeroVector)
+        || !CheckGrid(GridStart, Rectangle, 100.f, FVector::ZeroVector)
+        || !CheckGrid(FVector(-500., -500., 59500.), Rectangle, 100.f, FVector::ZeroVector)
+        || !CheckGrid(GridStart, Rectangle, 50.f, FVector(0, 0, 125))
+        || !CheckGrid(GridStart + FVector(.25), Rectangle, 50.f, FVector::ZeroVector)) return false;
     return true;
 }
 

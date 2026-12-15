@@ -1,5 +1,6 @@
 #include "CLPlanetStamp.h"
 #include "Async/ParallelFor.h"
+#include "Containers/ChunkedArray.h"
 #include "VoxelQuery.h"
 #include "VoxelLinearColorMetadata.h"
 #include "UObject/StrongObjectPtr.h"
@@ -49,6 +50,140 @@ class FCLBaseDistanceCache
     };
     FTileSet Mesh;
     FTileSet Small;
+
+    // VPP partitions a surface into different rectangles as its sparse
+    // bounds change. Their four-sample groups still share exact positions.
+    struct FGroupKey
+    {
+        FIntVector Origin;
+        int32 Step;
+        bool operator==(const FGroupKey&) const = default;
+        friend uint32 GetTypeHash(const FGroupKey& Key)
+        {
+            return HashCombineFast(GetTypeHash(Key.Origin), GetTypeHash(Key.Step));
+        }
+    };
+    struct FGroup
+    {
+        FGroupKey Key;
+        float Values[64];
+    };
+    FRWLock GroupLock;
+    TOptional<FVoxelVolumeTransform> GroupTransform;
+    TMap<FGroupKey, int32> GroupIndices;
+    TChunkedArray<FGroup> Groups;
+    int32 OldestGroup = 0;
+
+public:
+    FVoxelFloatBuffer SampleGrid(const FVoxelVolumeBulkQuery& Query, const FVoxelVolumeTransform& Transform,
+        TFunctionRef<FVoxelFloatBuffer(const FVoxelDoubleVectorBuffer&)> Compute)
+    {
+        const auto Points = FVoxelStampUtilities::ComputePositions(Query, Transform);
+        const FIntVector Size = Query.Indices.Max - Query.Indices.Min;
+        // Restrict sharing to integer centimetre grids. Fractional offsets
+        // and other transforms retain their original VPP sampling path.
+        if (Query.Query.LOD > 2 || Query.Num() > 65536 || ((Size.X | Size.Y | Size.Z) & 3)
+            || Query.Step < 1.f || Query.Step > 4096.f || Query.Step != FMath::FloorToFloat(Query.Step)
+            || Query.Start.GetAbsMax() > 1.e9 || Query.Indices.Min.GetMin() < 0 || Query.Indices.Max.GetMax() > 65536
+            || Query.Start != FVector(FIntVector(Query.Start)))
+        {
+            return Compute(Points);
+        }
+        const int32 Step = int32(Query.Step);
+        const FIntVector Origin = FIntVector(Query.Start) + Query.Indices.Min * Step;
+        // The cell generator includes a one-cell apron. Keep unrelated
+        // scenery lattices from evicting the moving mesh and collision data.
+        const auto Aligned = [Step](int32 Coordinate) { return (Coordinate + Step) % (4 * Step) == 0; };
+        if (!Aligned(Origin.X) || !Aligned(Origin.Y) || !Aligned(Origin.Z)) return Compute(Points);
+        struct FMissing
+        {
+            FGroupKey Key;
+            int32 Index;
+        };
+        TArray<FMissing> Missing;
+        FVoxelFloatBuffer Result;
+        Result.Allocate(Query.Num());
+        // VPP bulk buffers are X-major within the requested indices.
+        const auto Visit = [&](int32 Index, auto&& Copy)
+        {
+            for (int32 Z = 0; Z < 4; ++Z)
+            for (int32 Y = 0; Y < 4; ++Y)
+            for (int32 X = 0; X < 4; ++X)
+            {
+                Copy(Index + X + Size.X * (Y + Size.Y * Z), X + 4 * (Y + 4 * Z));
+            }
+        };
+        const auto Compatible = [&]
+        {
+            return !GroupTransform || (GroupTransform->Position == Transform.Position
+                && GroupTransform->Rotation == Transform.Rotation && GroupTransform->Scale == Transform.Scale);
+        };
+        bool bCompatible;
+        {
+            FReadScopeLock Lock(GroupLock);
+            bCompatible = Compatible();
+            if (bCompatible)
+            {
+                for (int32 Z = 0; Z < Size.Z; Z += 4)
+                for (int32 Y = 0; Y < Size.Y; Y += 4)
+                for (int32 X = 0; X < Size.X; X += 4)
+                {
+                    const FGroupKey Key{Origin + FIntVector(X, Y, Z) * Step, Step};
+                    const int32 Index = X + Size.X * (Y + Size.Y * Z);
+                    if (const int32* Slot = GroupIndices.Find(Key))
+                    {
+                        const FGroup& Group = Groups[*Slot];
+                        Visit(Index, [&](int32 I, int32 J) { Result.Set(I, Group.Values[J]); });
+                    }
+                    else
+                    {
+                        Missing.Add({Key, Index});
+                    }
+                }
+            }
+        }
+        if (!bCompatible) return Compute(Points);
+        if (Missing.IsEmpty()) return Result;
+
+        // Batch all cold groups together and leave the lock free while
+        // sampling. A concurrent fill is harmless for an immutable stamp.
+        FVoxelDoubleVectorBuffer Cold;
+        Cold.Allocate(Missing.Num() * 64);
+        for (int32 K = 0; K < Missing.Num(); ++K)
+        {
+            Visit(Missing[K].Index, [&](int32 I, int32 J) { Cold.Set(64 * K + J, Points[I]); });
+        }
+        const auto Values = Compute(Cold);
+        for (int32 K = 0; K < Missing.Num(); ++K)
+        {
+            Visit(Missing[K].Index, [&](int32 I, int32 J) { Result.Set(I, Values[64 * K + J]); });
+        }
+        FWriteScopeLock Lock(GroupLock);
+        if (!GroupTransform) GroupTransform = Transform;
+        if (!Compatible()) return Result;
+        constexpr int32 Capacity = 262144; // 64 MiB of samples, plus keys and indices
+        for (int32 K = 0; K < Missing.Num(); ++K)
+        {
+            const FMissing& Item = Missing[K];
+            if (GroupIndices.Contains(Item.Key)) continue;
+            int32 Slot;
+            if (Groups.Num() == Capacity)
+            {
+                Slot = OldestGroup;
+                GroupIndices.Remove(Groups[Slot].Key);
+                OldestGroup = (OldestGroup + 1) % Capacity;
+            }
+            else
+            {
+                Slot = Groups.Add();
+            }
+            FGroup& Group = Groups[Slot];
+            Group.Key = Item.Key;
+            for (int32 J = 0; J < 64; ++J) Group.Values[J] = Values[64 * K + J];
+            GroupIndices.Add(Item.Key, Slot);
+        }
+        return Result;
+    }
 
 public:
     struct FVertex
@@ -141,7 +276,7 @@ public:
             Tile = Set.Tiles.FindRef(Key);
             if (!Tile)
             {
-                const int32 Capacity = bSmall ? 4096 : 320;
+                const int32 Capacity = bSmall ? 4096 : 64;
                 if (Set.Slots.Num() == Capacity)
                 {
                     Set.Tiles.Remove(Set.Slots[Set.Oldest]);
@@ -496,10 +631,17 @@ void FCLPlanetStampRuntime::Apply(const FVoxelVolumeBulkQuery& Query, const FVox
     if (!AffectShape()) return;
     const auto Compute = [&]
     {
+        if (BaseDistances && Query.Num() >= 64)
+        {
+            return BaseDistances->SampleGrid(Query, Transform, [&](const FVoxelDoubleVectorBuffer& Points)
+            {
+                return SampleDistances(Query.Query, Points);
+            });
+        }
         return SampleDistances(Query.Query, FVoxelStampUtilities::ComputePositions(Query, Transform));
     };
     // VPP's sparse pass can request only part of a mesh tile. Keep those
-    // subregions with full tiles (80 MiB maximum), separate from frequent
+    // subregions with full tiles (16 MiB maximum), separate from frequent
     // small queries (64 MiB maximum).
     if (BaseDistances && Query.Query.LOD == 0 && Query.Num() >= 512 && Query.Num() <= 65536)
     {
