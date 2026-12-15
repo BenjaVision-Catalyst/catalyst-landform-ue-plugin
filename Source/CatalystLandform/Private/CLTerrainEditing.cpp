@@ -6,16 +6,19 @@
 #include "VoxelLayer.h"
 #include "VoxelStampComponent.h"
 
+DEFINE_LOG_CATEGORY_STATIC(LogCLTerrainEditing, Log, All);
+
 bool ACLPlanet::RemoveTerrainBox(const FVector& CenterMeters, const FVector& SizeMeters, const FQuat& Rotation)
 {
     if (!IsInGameThread() || !GetWorld() || !GetWorld()->IsGameWorld() || GetNetMode() != NM_Standalone
-        || !IsRuntimeCreated() || !IsVoxelWorldReady() || bTerrainEditPending
+        || !IsRuntimeCreated() || !IsVoxelWorldReady()
         || !TerrainStamp || !GetSamplingRuntime() || CenterMeters.ContainsNaN() || SizeMeters.ContainsNaN()
         || SizeMeters.GetMin() <= 0. || !Rotation.IsNormalized() || VoxelSize <= 0)
     {
         return false;
     }
 
+    const double Start = FPlatformTime::Seconds();
     const FTransform Native = TerrainStamp->GetComponentTransform();
     if (!Native.GetScale3D().Equals(FVector::OneVector))
     {
@@ -48,13 +51,22 @@ bool ACLPlanet::RemoveTerrainBox(const FVector& CenterMeters, const FVector& Siz
     Edit->SetStamp(Stamp);
     // Publication normally waits for every generating PCG component in the world.
     // Let this local collision and mesh change publish independently of scenery.
-    const bool bRestoreWait = bWaitForPCG;
-    bWaitForPCG = false;
-    bTerrainEditPending = true;
-    OnNextStateRendered(FSimpleDelegate::CreateWeakLambda(this, [this, bRestoreWait]
+    if (PendingTerrainEdits++ == 0)
     {
-        bTerrainEditPending = false;
-        bWaitForPCG = bRestoreWait;
+        bRestoreTerrainWaitForPCG = bWaitForPCG;
+        bWaitForPCG = false;
+    }
+    // VPP moves these delegates onto the state that consumes the stamps.
+    // Later edits can belong to a different state while this one is in flight.
+    const double Accepted = FPlatformTime::Seconds();
+    OnNextStateRendered(FSimpleDelegate::CreateWeakLambda(this, [this, Start, Accepted]
+    {
+        if (--PendingTerrainEdits == 0)
+        {
+            bWaitForPCG = bRestoreTerrainWaitForPCG;
+        }
+        UE_LOG(LogCLTerrainEditing, Log, TEXT("Landform edit accepted_ms=%.3f state_ms=%.3f pending=%d"),
+            (Accepted - Start) * 1000., (FPlatformTime::Seconds() - Accepted) * 1000., PendingTerrainEdits);
     }));
     return true;
 }
