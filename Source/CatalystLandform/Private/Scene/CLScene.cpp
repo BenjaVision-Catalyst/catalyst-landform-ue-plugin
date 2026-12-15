@@ -160,22 +160,7 @@ bool FCLScene::SampleBaseSurfaces(const FCLSceneQuery& Query, TArray<FCLSceneSur
 {
     Out.Reset();
     if (!ValidateQuery(Query, Error)) return false;
-    if(RadialPlan->Rock)
-    {
-        Out.SetNum(Query.PositionsMeters.Num());
-        for(int32 I=0;I<Out.Num();++I)
-        {
-            const auto& P=Query.PositionsMeters[I];auto& S=Out[I];
-            if(!IsFinitePosition(P)){S.State=ECLSceneSampleState::InvalidQuery;continue;}
-            if(P.Length()>OuterRadiusMeters()){S.State=ECLSceneSampleState::OutsideDomain;continue;}
-            FCLSurfaceWeights W;
-            if(!(RadialPlan->Caves&&RadialPlan->Caves->Spatial&&RadialPlan->Caves->Spatial->TryPreparedSurfaces(P,W)))
-                RadialPlan->Rock->ApplySurfaces(RadialPlan->RockPositionMeters(P),W);
-            S.State=ECLSceneSampleState::Known;
-            for(int32 K=0;K<RadialPlan->Surfaces->Ids.Num();++K)if(W.Values[K]>0)S.Weights.Add({RadialPlan->Surfaces->Ids[K],RadialPlan->Surfaces->Revisions[K],W.Values[K]});
-        }
-        return true;
-    }
+    check(!RadialPlan->Rock);
     if(RadialPlan->BaseVolume||RadialPlan->Volumes)
     {
         Out.SetNum(Query.PositionsMeters.Num());
@@ -250,17 +235,24 @@ bool FCLScene::SampleMaterials(const FCLSceneQuery& Query,TArray<FCLMaterialSamp
 {
     Out.Reset();if(!ValidateQuery(Query,Error))return false;Out.SetNum(Query.PositionsMeters.Num());
     TArray<FCLSceneSurfaceSample> Base;
-    if(SurfaceTypes&&!SampleBaseSurfaces(Query,Base,Error)){Out.Reset();return false;}
+    const bool bUseBaseSurfaces = SurfaceTypes && !RadialPlan->Rock;
+    if(bUseBaseSurfaces&&!SampleBaseSurfaces(Query,Base,Error)){Out.Reset();return false;}
     for(int32 I=0;I<Out.Num();++I)
     {
         const auto& P=Query.PositionsMeters[I];auto& S=Out[I];
         if(!IsFinitePosition(P)){S.State=ECLSceneSampleState::InvalidQuery;continue;}
         if(P.Length()>OuterRadiusMeters()){S.State=ECLSceneSampleState::OutsideDomain;continue;}
-        S.State=SurfaceTypes?Base[I].State:(RadialPlan->Rock||RadialPlan->Surfaces?ECLSceneSampleState::Known:ECLSceneSampleState::NoContribution);
-        if(SurfaceTypes)for(const auto& W:Base[I].Weights)S.Surfaces.Values[RadialPlan->Surfaces->Find(W.Id,W.Revision)]=W.Weight;
+        S.State=bUseBaseSurfaces?Base[I].State:(RadialPlan->Rock||RadialPlan->Surfaces?ECLSceneSampleState::Known:ECLSceneSampleState::NoContribution);
+        if(bUseBaseSurfaces)for(const auto& W:Base[I].Weights)S.Surfaces.Values[RadialPlan->Surfaces->Find(W.Id,W.Revision)]=W.Weight;
         if(RadialPlan->Rock)
         {
-            S.Substrate=RadialPlan->Rock->Sample(RadialPlan->RockPositionMeters(P));S.Material=S.Substrate;
+            // Resolve the bed once for both rendering and physical properties.
+            // Keep prepared cave surfaces when available.
+            const bool bPrepared = SurfaceTypes && RadialPlan->Caves && RadialPlan->Caves->Spatial
+                && RadialPlan->Caves->Spatial->TryPreparedSurfaces(P, S.Surfaces);
+            S.Substrate = RadialPlan->Rock->SampleMaterial(RadialPlan->RockPositionMeters(P),
+                SurfaceTypes && !bPrepared ? &S.Surfaces : nullptr);
+            S.Material = S.Substrate;
             if(S.Substrate.bValid)S.Properties=FLinearColor(S.Substrate.MiningResistance,S.Substrate.Erodibility,1,0);
         }
     }

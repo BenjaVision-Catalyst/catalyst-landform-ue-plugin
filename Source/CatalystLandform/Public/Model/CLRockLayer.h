@@ -174,6 +174,9 @@ public:
     static FLinearColor FillProperties(double Resistance,double Erodibility);
 private:
     struct FPoint {int32 Unit=0,Other=0;int64 Bed=0;double Alpha=1;};
+    friend class FCLScene;
+    FCLRockSample SampleMaterial(const FVector3d& Position, FCLSurfaceWeights* Surfaces) const;
+    void WriteSurfaces(const FPoint& Point, FCLSurfaceWeights& Surfaces) const;
     FPoint Classify(const FVector3d&)const;
     FPoint ClassifyFinite(const FVector3d&)const;
     double DeformationMeters(const FVector3d& UnitDirection,double* Extension=nullptr) const;

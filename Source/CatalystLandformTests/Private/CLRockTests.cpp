@@ -23,6 +23,43 @@ TArray<FVector> RockPoints(int32 N)
     TArray<FVector> P;for(int32 I=0;I<N;++I){const double Z=1-2*(I+.5)/N,A=I*2.399963229728653;P.Add(FVector(FMath::Cos(A)*FMath::Sqrt(1-Z*Z),FMath::Sin(A)*FMath::Sqrt(1-Z*Z),Z)*(170+420*((I*17)%N)/double(N)));}return P;
 }
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCLRockCombinedTest, "Catalyst.Landform.Rock.CombinedMaterial",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FCLRockCombinedTest::RunTest(const FString&)
+{
+    FString Error;
+    const auto Plan = FCLPlanetCompiler::Compile(RockRecipe(), Error);
+    const auto Scene = Plan ? FCLScene::FromPlanet(Plan, Error) : nullptr;
+    const auto Points = RockPoints(4096);
+    TArray<FCLMaterialSample> Combined, Physical;
+    if (!Scene || !Scene->SampleMaterials({Points}, Combined, Error)
+        || !Scene->SampleMaterials({Points}, Physical, Error, false))
+    {
+        AddError(Error);
+        return false;
+    }
+    TSet<FGuid> Units;
+    for (int32 I = 0; I < Points.Num(); ++I)
+    {
+        const auto& Sample = Combined[I];
+        FCLSurfaceWeights Weights;
+        Plan->Rock->ApplySurfaces(Points[I], Weights);
+        const auto Expected = Plan->Rock->Sample(Points[I]);
+        Units.Add(Expected.UnitId);
+        if (!Expected.bValid || Sample.Substrate.UnitId != Expected.UnitId
+            || Sample.Substrate.StratumId != Expected.StratumId
+            || Sample.Substrate.MiningResistance != Expected.MiningResistance
+            || Sample.Properties != Physical[I].Properties
+            || Sample.Properties != Plan->Rock->Properties(Points[I])
+            || FMemory::Memcmp(Weights.Values, Sample.Surfaces.Values, sizeof(Weights.Values)) != 0)
+        {
+            AddError(FString::Printf(TEXT("Rock classification differs at sample %d"), I));
+            return false;
+        }
+    }
+    return TestTrue(TEXT("Compared more than one geological unit"), Units.Num() > 1);
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCLRockVolumeTest,"Catalyst.Landform.Rock.VolumeAndCaveCoherence",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
 bool FCLRockVolumeTest::RunTest(const FString&)
 {

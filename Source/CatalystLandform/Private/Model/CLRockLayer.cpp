@@ -184,8 +184,28 @@ FCLCompiledRock::FPoint FCLCompiledRock::ClassifyFinite(const FVector3d& P) cons
 }
 FCLRockSample FCLCompiledRock::Sample(const FVector3d& P)const
 {
-    FCLRockSample S;if(P.ContainsNaN()||!FMath::IsFinite(P.SizeSquared())||P.Length()>Radius)return S;
-    const auto C=Classify(P);const auto& U=Layer.Units[C.Unit];const auto& V=Layer.Units[C.Other];S.bValid=true;S.Origin=ECLMaterialOrigin::Rock;S.UnitId=U.Id;S.StratumIndex=C.Bed;
+    return SampleMaterial(P, nullptr);
+}
+
+FCLRockSample FCLCompiledRock::SampleMaterial(const FVector3d& P, FCLSurfaceWeights* Surfaces) const
+{
+    FCLRockSample S;
+    if (P.ContainsNaN() || !FMath::IsFinite(P.SizeSquared()) || P.Length() > Radius)
+    {
+        // A displaced geological position can fall outside the physical
+        // sample domain. Keep the existing surface-only classification.
+        if (Surfaces)
+        {
+            ApplySurfaces(P, *Surfaces);
+        }
+        return S;
+    }
+    const FPoint C = Classify(P);
+    if (Surfaces)
+    {
+        WriteSurfaces(C, *Surfaces);
+    }
+    const auto& U=Layer.Units[C.Unit];const auto& V=Layer.Units[C.Other];S.bValid=true;S.Origin=ECLMaterialOrigin::Rock;S.UnitId=U.Id;S.StratumIndex=C.Bed;
     S.StratumId=FGuid::Combine(FGuid::Combine(Namespace,U.Id),FGuid(0x53545241,0,uint32(uint64(C.Bed)>>32),uint32(C.Bed)));
     S.SubstrateUnitId=S.UnitId;S.SubstrateStratumId=S.StratumId;
     S.Name=U.Name;S.SurfaceId=U.SurfaceId;S.SurfaceRevision=U.SurfaceRevision;S.MiningResistance=FMath::Lerp(V.MiningResistance,U.MiningResistance,C.Alpha);S.Erodibility=FMath::Lerp(V.Erodibility,U.Erodibility,C.Alpha);return S;
@@ -197,7 +217,17 @@ FLinearColor FCLCompiledRock::Properties(const FVector3d& P)const
 }
 void FCLCompiledRock::ApplySurfaces(const FVector3d& P,FCLSurfaceWeights& W)const
 {
-    const auto C=Classify(P);for(double& V:W.Values)V=0;W.Values[SurfaceIndices[C.Unit]]+=C.Alpha;W.Values[SurfaceIndices[C.Other]]+=1-C.Alpha;
+    WriteSurfaces(Classify(P), W);
+}
+
+void FCLCompiledRock::WriteSurfaces(const FPoint& Point, FCLSurfaceWeights& Surfaces) const
+{
+    for (double& Weight : Surfaces.Values)
+    {
+        Weight = 0;
+    }
+    Surfaces.Values[SurfaceIndices[Point.Unit]] += Point.Alpha;
+    Surfaces.Values[SurfaceIndices[Point.Other]] += 1 - Point.Alpha;
 }
 
 
