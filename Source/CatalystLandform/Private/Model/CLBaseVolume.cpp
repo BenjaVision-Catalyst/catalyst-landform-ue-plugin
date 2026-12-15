@@ -59,22 +59,50 @@ uint32 Hash(uint32 Value)
     return Value ^ (Value >> 16);
 }
 
+double NoiseCorner(const FIntVector& Cell, uint32 Seed, int32 X, int32 Y, int32 Z)
+{
+    const uint32 Key = Seed ^ (uint32(Cell.X + X) * 0x9e3779b9U)
+        ^ (uint32(Cell.Y + Y) * 0x85ebca6bU) ^ (uint32(Cell.Z + Z) * 0xc2b2ae35U);
+    return double(Hash(Key) >> 8) * (2. / 16777215.) - 1.;
+}
+
+struct FNoiseCell
+{
+    FIntVector Cell = FIntVector::ZeroValue;
+    uint32 Seed = 0;
+    bool bValid = false;
+    double Corners[2][2][2];
+};
+
 double ValueNoise(const FVector3d& P, uint32 Seed)
 {
     const FIntVector Cell(FMath::FloorToInt(P.X), FMath::FloorToInt(P.Y), FMath::FloorToInt(P.Z));
     const FVector3d T = P - FVector3d(Cell);
     const auto Smooth = [](double V) { return V * V * (3. - 2. * V); };
     const FVector3d F(Smooth(T.X), Smooth(T.Y), Smooth(T.Z));
-    const auto Value = [&](int32 X, int32 Y, int32 Z)
+    // Adjacent voxel samples and exterior probes often share all eight
+    // lattice corners. Bits 1..5 distinguish the regional band's seed masks.
+    // Each worker checks the full key before reusing values across recipes.
+    static thread_local FNoiseCell Cells[32];
+    FNoiseCell& Entry = Cells[(Seed >> 1) & 31];
+    if (!Entry.bValid || Entry.Seed != Seed || Entry.Cell != Cell)
     {
-        const uint32 Key = Seed ^ (uint32(Cell.X + X) * 0x9e3779b9U)
-            ^ (uint32(Cell.Y + Y) * 0x85ebca6bU) ^ (uint32(Cell.Z + Z) * 0xc2b2ae35U);
-        return double(Hash(Key) >> 8) * (2. / 16777215.) - 1.;
-    };
+        Entry.Cell = Cell;
+        Entry.Seed = Seed;
+        Entry.bValid = true;
+        for (int32 Z = 0; Z < 2; ++Z)
+        {
+            for (int32 Y = 0; Y < 2; ++Y)
+            {
+                Entry.Corners[Z][Y][0] = NoiseCorner(Cell, Seed, 0, Y, Z);
+                Entry.Corners[Z][Y][1] = NoiseCorner(Cell, Seed, 1, Y, Z);
+            }
+        }
+    }
     const auto Plane = [&](int32 Z)
     {
-        return FMath::Lerp(FMath::Lerp(Value(0, 0, Z), Value(1, 0, Z), F.X),
-            FMath::Lerp(Value(0, 1, Z), Value(1, 1, Z), F.X), F.Y);
+        const auto& V = Entry.Corners[Z];
+        return FMath::Lerp(FMath::Lerp(V[0][0], V[0][1], F.X), FMath::Lerp(V[1][0], V[1][1], F.X), F.Y);
     };
     return FMath::Lerp(Plane(0), Plane(1), F.Z);
 }
@@ -313,3 +341,39 @@ double FCLCompiledBaseVolume::Sample(const FVector3d& PositionMeters) const
     const double Bound = FMath::Max(FMath::Abs(Field) * InverseGradientBound, ShellDistance);
     return Field < 0. ? -Bound : Bound;
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCLNoiseCacheTest, "Catalyst.Landform.Volumes.NoiseCornerParity",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FCLNoiseCacheTest::RunTest(const FString&)
+{
+    // Check reuse within a cell, boundary crossings and seeds sharing a slot.
+    for (const int32 Offset : {0, -5, 1, 0})
+    {
+        for (const uint32 Seed : {0U, 1729U, 1729U + 64U, 1729U, MAX_uint32})
+        {
+            for (int32 I = -128; I <= 128; ++I)
+            {
+                const FVector3d P(Offset + I / 128., Offset - I / 64., I / 256.);
+                const FIntVector Cell(FMath::FloorToInt(P.X), FMath::FloorToInt(P.Y), FMath::FloorToInt(P.Z));
+                const FVector3d T = P - FVector3d(Cell);
+                const auto Smooth = [](double V) { return V * V * (3. - 2. * V); };
+                const auto Row = [&](int32 Y, int32 Z)
+                {
+                    return FMath::Lerp(NoiseCorner(Cell, Seed, 0, Y, Z), NoiseCorner(Cell, Seed, 1, Y, Z), Smooth(T.X));
+                };
+                const auto Plane = [&](int32 Z) { return FMath::Lerp(Row(0, Z), Row(1, Z), Smooth(T.Y)); };
+                const double Expected = FMath::Lerp(Plane(0), Plane(1), Smooth(T.Z));
+                if (Expected != ValueNoise(P, Seed))
+                {
+                    AddError(FString::Printf(TEXT("Incorrect noise for seed %u at %s"), Seed, *P.ToString()));
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+#endif
