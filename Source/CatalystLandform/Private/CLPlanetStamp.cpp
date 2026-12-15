@@ -1,4 +1,5 @@
 #include "CLPlanetStamp.h"
+#include "Async/ParallelFor.h"
 #include "VoxelQuery.h"
 #include "VoxelLinearColorMetadata.h"
 #include "UObject/StrongObjectPtr.h"
@@ -434,10 +435,13 @@ FVoxelFloatBuffer FCLPlanetStampRuntime::SampleDistances(const FVoxelQuery& Quer
     {
         FVoxelFloatBuffer Distances;
         Distances.Allocate(Positions.Num());
-        const FCLBodyFrame& Frame=SamplingFrame;
-        for (int32 Start = 0; Start < Positions.Num(); Start += 512)
+        const FCLBodyFrame& Frame = SamplingFrame;
+        constexpr int32 BatchSize = 512;
+        const int32 Batches = FMath::DivideAndRoundUp(Positions.Num(), BatchSize);
+        const auto SampleBatch = [&](int32 Batch)
         {
-            const int32 Count = FMath::Min(512, Positions.Num() - Start);
+            const int32 Start = Batch * BatchSize;
+            const int32 Count = FMath::Min(BatchSize, Positions.Num() - Start);
             TArray<FVector3d> BodyPositions;
             BodyPositions.Reserve(Count);
             for (int32 I = 0; I < Count; ++I)
@@ -453,6 +457,21 @@ FVoxelFloatBuffer FCLPlanetStampRuntime::SampleDistances(const FVoxelQuery& Quer
             {
                 check(Samples[I].State == ECLSceneSampleState::Known);
                 Distances.Set(Start + I, Samples[I].FieldMeters * 100.);
+            }
+        };
+        // A single VPP worker can own multiple stacked mesh chunks. Split
+        // large tiles across workers. Give full resolution batches precedence
+        // over distant refinement, which inherits the VPP task priority.
+        if (BaseDistances && Positions.Num() > 4096)
+        {
+            ParallelFor(TEXT("Landform terrain distances"), Batches, 2, SampleBatch,
+                Query.LOD == 0 ? EParallelForFlags::BackgroundPriority : EParallelForFlags::None);
+        }
+        else
+        {
+            for (int32 Batch = 0; Batch < Batches; ++Batch)
+            {
+                SampleBatch(Batch);
             }
         }
         return Distances;
@@ -479,10 +498,10 @@ void FCLPlanetStampRuntime::Apply(const FVoxelVolumeBulkQuery& Query, const FVox
     {
         return SampleDistances(Query.Query, FVoxelStampUtilities::ComputePositions(Query, Transform));
     };
-    // Separate pools keep frequent small queries from evicting full mesh
-    // tiles. Retained float buffers are bounded to 64 and 80 MiB respectively.
-    if (BaseDistances && Query.Query.LOD == 0 &&
-        ((Query.Num() >= 512 && Query.Num() <= 4096) || (Query.Num() >= 32768 && Query.Num() <= 65536)))
+    // VPP's sparse pass can request only part of a mesh tile. Keep those
+    // subregions with full tiles (80 MiB maximum), separate from frequent
+    // small queries (64 MiB maximum).
+    if (BaseDistances && Query.Query.LOD == 0 && Query.Num() >= 512 && Query.Num() <= 65536)
     {
         const auto Tile = BaseDistances->Get(Query, Transform, Compute);
         FVoxelStampUtilities::ApplyDistances(*this, Query, Transform, *Tile);
@@ -500,6 +519,40 @@ void FCLPlanetStampRuntime::Apply(const FVoxelVolumeSparseQuery& Query, const FV
     const bool Metadata=AffectMetadata()&&Query.MetadatasToQuery.Num()>0&&RuntimeMetadata->ShouldCompute(Query);
     if(!AffectShape()&&!Surfaces&&!Metadata&&!Rock)return;
     const auto Positions=FVoxelStampUtilities::ComputePositions(Query,Transform);FVoxelFloatBuffer Alphas;
+    // Exterior probes for deposit thickness can dominate newly exposed
+    // vertices. Keep VPP buffers on this thread and evaluate only immutable
+    // scene data on workers. Reassemble results in the original point order.
+    const auto SampleMaterials = [&](TConstArrayView<FVector> Body, TArray<FCLMaterialSample>& Materials)
+    {
+        const auto Sample = [&](TConstArrayView<FVector> Points, TArray<FCLMaterialSample>& Out)
+        {
+            FString Error;
+            const bool bSampled = Scene->SampleMaterials({Points}, Out, Error, Surfaces);
+            checkf(bSampled, TEXT("Material composition failed: %s"), *Error);
+            return bSampled;
+        };
+        if (!BaseDistances || Body.Num() < 512 || Body.Num() > 65536)
+        {
+            return Sample(Body, Materials);
+        }
+
+        constexpr int32 BatchSize = 256;
+        const int32 NumBatches = FMath::DivideAndRoundUp(Body.Num(), BatchSize);
+        TArray<TArray<FCLMaterialSample>> Batches;
+        Batches.SetNum(NumBatches);
+        ParallelFor(TEXT("Landform terrain surfaces"), NumBatches, 1, [&](int32 Batch)
+        {
+            const int32 Start = Batch * BatchSize;
+            Sample(Body.Slice(Start, FMath::Min(BatchSize, Body.Num() - Start)), Batches[Batch]);
+        }, Query.Query.LOD == 0 ? EParallelForFlags::BackgroundPriority : EParallelForFlags::None);
+        Materials.Reserve(Body.Num());
+        for (auto& Batch : Batches)
+        {
+            if (Batch.IsEmpty()) return false;
+            Materials.Append(MoveTemp(Batch));
+        }
+        return Materials.Num() == Body.Num();
+    };
     if (BaseDistances && Surfaces && Query.Query.LOD == 0 && Positions.Num() >= 32 && Positions.Num() <= 65536)
     {
         using FVertex = FCLBaseDistanceCache::FVertex;
@@ -514,10 +567,7 @@ void FCLPlanetStampRuntime::Apply(const FVoxelVolumeSparseQuery& Query, const FV
                 Body.Add(SamplingFrame.NativeToBodyMeters(Points[I]));
             }
             TArray<FCLMaterialSample> Materials;
-            FString Error;
-            const bool bSampled = Scene->SampleMaterials({Body}, Materials, Error, true);
-            checkf(bSampled, TEXT("Material composition failed: %s"), *Error);
-            if (!bSampled) return false;
+            if (!SampleMaterials(Body, Materials)) return false;
             const auto Types = NativeMaterialTypes(Materials, *RecipePlan->Surfaces);
             for (int32 I = 0; I < Points.Num(); ++I)
             {
@@ -550,7 +600,7 @@ void FCLPlanetStampRuntime::Apply(const FVoxelVolumeSparseQuery& Query, const FV
     {
         TArray<FVector3d> Body;Body.Reserve(Positions.Num());
         for(int32 I=0;I<Positions.Num();++I){const FVector P=SamplingFrame.NativeToBodyMeters(Positions[I]);Body.Add(Stamp.bSectionPreview?SectionToBodyMeters(P,Stamp.SectionReferenceRadiusMeters):P);}
-        FString Error;const bool Sampled=Scene->SampleMaterials({Body},Materials,Error,Surfaces);checkf(Sampled,TEXT("Material composition failed: %s"),*Error);if(!Sampled)return;
+        if (!SampleMaterials(Body, Materials)) return;
     }
     if(Surfaces)FVoxelStampUtilities::ApplySurfaceTypes(Query,Scene?NativeMaterialTypes(Materials,*RecipePlan->Surfaces):SampleSurfaceTypes(Query.Query,Positions),Alphas);
     if(Metadata)FVoxelStampUtilities::ApplyMetadatas(Query,*RuntimeMetadata,{},Alphas);

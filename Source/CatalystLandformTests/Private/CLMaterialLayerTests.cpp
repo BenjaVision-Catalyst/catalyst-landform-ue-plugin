@@ -10,6 +10,9 @@
 #include "VoxelLayers.h"
 #include "VoxelQuery.h"
 #include "Algo/Reverse.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "Misc/ScopeExit.h"
 
 namespace
 {
@@ -26,6 +29,86 @@ FCLPlanetRecipe DepositRecipe()
 TSharedPtr<const FCLScene> MakeScene(const FCLPlanetRecipe& R,FString& E,TSharedPtr<const FCLCompiledPlanetRecipe>& P)
 {P=FCLPlanetCompiler::Compile(R,E);return P?FCLScene::FromPlanet(P,E):nullptr;}
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCLRuntimeTileParity, "Catalyst.Landform.MaterialLayers.RuntimeTileParity",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FCLRuntimeTileParity::RunTest(const FString&)
+{
+    const auto Options = UWorld::InitializationValues().AllowAudioPlayback(false).CreateNavigation(false)
+        .CreateAISystem(false).ShouldSimulatePhysics(false);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("CLRuntimeTile"), nullptr, true,
+        ERHIFeatureLevel::Num, &Options);
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
+
+    FCLPlanetStamp Stamp;
+    Stamp.bUseRecipe = true;
+    Stamp.Recipe = DepositRecipe();
+    Stamp.Radius = Stamp.Recipe.RadiusMeters * 100.;
+    Stamp.Behavior = EVoxelStampBehavior::AffectAll;
+    FString Error;
+    const auto Plan = FCLPlanetCompiler::Compile(Stamp.Recipe, Error);
+    if (!Plan) { AddError(Error); return false; }
+    Stamp.CompiledRecipe = Plan;
+    const auto Ref = FVoxelStampRef::New(Stamp);
+    const auto Serial = StaticCastSharedPtr<FCLPlanetStampRuntime>(FVoxelStampRuntime::Create(nullptr, Ref, nullptr));
+    const auto Runtime = StaticCastSharedPtr<FCLPlanetStampRuntime>(FVoxelStampRuntime::Create(World, Ref, nullptr));
+    if (!Serial || !Runtime || Serial->BaseDistances || !Runtime->BaseDistances)
+    {
+        AddError(TEXT("Expected serial and cached game-world planet stamps"));
+        return false;
+    }
+
+    // Cross the small-tile limit with partial final batches and sample
+    // through both the deposit and the underlying rock.
+    const FIntVector Size(17, 17, 17);
+    const int32 Count = Size.X * Size.Y * Size.Z;
+    const FVector Start(-400, -400, (Plan->RadiusMeters + Plan->SampleHeightMeters(FVector::ZAxisVector) - 6.) * 100.);
+    FVoxelDoubleVectorBuffer Points;
+    Points.Allocate(Count);
+    for (int32 I = 0; I < Count; ++I)
+    {
+        Points.Set(I, Start + FVector(I % Size.X, (I / Size.X) % Size.Y, I / (Size.X * Size.Y)) * 50.);
+    }
+    FVoxelDependencyCollector Dependencies(STATIC_FNAME("CL.RuntimeTile"));
+    const auto Table = FVoxelSurfaceTypeTable::Get();
+    FVoxelQuery Query(0, FVoxelLayers::Empty(), *Table, Dependencies);
+    const FVoxelMetadataRef Meta(UCLRockQueryLibrary::GetPropertiesMetadata());
+    TVoxelArray<float> ExpectedDistances;
+    TVoxelArray<FVoxelSurfaceTypeBlend> ExpectedTypes;
+    TArray<FLinearColor> ExpectedProperties;
+    for (const auto& Native : {Serial, Runtime, Runtime})
+    {
+        TVoxelArray<float> Bulk, Sparse;
+        Bulk.Init(FVoxelUtilities::NaNf(), Count);
+        Sparse.Init(FVoxelUtilities::NaNf(), Count);
+        TVoxelArray<FVoxelSurfaceTypeBlend> Types;
+        Types.SetNum(Count);
+        const auto Buffer = Meta.MakeDefaultBuffer(Count);
+        TVoxelMap<FVoxelMetadataRef, TSharedRef<FVoxelBuffer>> Buffers;
+        Buffers.Add_CheckNew(Meta, Buffer);
+        Native->Apply(FVoxelVolumeBulkQuery::Create(Query, Bulk, Start, Size, 50.f), FVoxelVolumeTransform());
+        Native->Apply(FVoxelVolumeSparseQuery::Create(Query, Sparse, Types, FVoxelMetadataMap(Buffers),
+            Points, true, {Meta}), FVoxelVolumeTransform());
+        const auto& Properties = Buffer->AsChecked<FVoxelLinearColorBuffer>();
+        for (int32 I = 0; I < Count; ++I)
+        {
+            if (Native == Serial)
+            {
+                ExpectedDistances.Add(Bulk[I]);
+                ExpectedTypes.Add(Types[I]);
+                ExpectedProperties.Add(Properties[I]);
+            }
+            if (Bulk[I] != ExpectedDistances[I] || Sparse[I] != ExpectedDistances[I]
+                || Types[I] != ExpectedTypes[I] || Properties[I] != ExpectedProperties[I])
+            {
+                AddError(FString::Printf(TEXT("Tile differs at sample %d"), I));
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCLMaterialLayerContractTest,"Catalyst.Landform.MaterialLayers.FiniteDepthAndIdentity",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
 bool FCLMaterialLayerContractTest::RunTest(const FString&)
 {
