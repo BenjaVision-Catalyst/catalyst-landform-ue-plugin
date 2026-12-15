@@ -34,6 +34,10 @@ class CATALYSTLANDFORM_API ACLPlanet : public AVoxelWorld
     GENERATED_BODY()
 public:
     ACLPlanet();
+    /** Standalone runtime subtraction. The box is in body metres, with full edge lengths.
+     * True means queued. Collision and the exposed material must be queried again. */
+    bool RemoveTerrainBox(const FVector& CenterMeters, const FVector& SizeMeters, const FQuat& Rotation);
+    bool IsTerrainEditPending() const { return bTerrainEditPending; }
     /** Derived live appearance inputs; never serialized into the planet recipe. */
     UPROPERTY(Transient,BlueprintReadOnly,Category="Presentation") TMap<FName,TObjectPtr<UTexture>> PresentationTextures;
     /** Client render composition survives accepted live terrain updates. */
@@ -94,6 +98,7 @@ public:
     virtual void BeginPlay() override;
 
 private:
+    bool bTerrainEditPending = false;
     TSharedPtr<const FCLCompiledPlanetRecipe> ApplyingRecipePlan;
     bool bRebuilding = false;
     bool bDisplayScaleApplied = false;
