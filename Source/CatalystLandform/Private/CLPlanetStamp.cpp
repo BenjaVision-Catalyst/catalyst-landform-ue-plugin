@@ -13,6 +13,66 @@
 #include "Shape/VoxelCubeShape.h"
 #include "Shape/VoxelShapeFunctionLibrary.h"
 #include "VoxelBlendModeUtilities.h"
+#include "Engine/World.h"
+
+// Only cache immutable per-recipe distances. Composition, sculpt stamps, material
+// queries and collision still see the current VPP layer on every evaluation.
+class FCLBaseDistanceCache
+{
+    struct FKey
+    {
+        FVector Start;
+        FIntVector Min;
+        FIntVector Max;
+        float Step;
+        FVector Position;
+        FQuat4f Rotation;
+        FVector3f Scale;
+        bool operator==(const FKey&) const = default;
+        friend uint32 GetTypeHash(const FKey& Key)
+        {
+            return HashCombineFast(GetTypeHash(Key.Start), GetTypeHash(Key.Min));
+        }
+    };
+    FCriticalSection Mutex;
+    TMap<FKey, TSharedPtr<const FVoxelFloatBuffer>> Tiles;
+    TArray<FKey> Slots;
+    int32 Oldest = 0;
+
+public:
+    TSharedPtr<const FVoxelFloatBuffer> Get(const FVoxelVolumeBulkQuery& Query, const FVoxelVolumeTransform& Transform,
+        TFunctionRef<FVoxelFloatBuffer()> Compute)
+    {
+        const FKey Key{Query.Start, Query.Indices.Min, Query.Indices.Max, Query.Step,
+            Transform.Position, Transform.Rotation, Transform.Scale};
+        {
+            FScopeLock Lock(&Mutex);
+            if (const auto* Existing = Tiles.Find(Key))
+            {
+                return *Existing;
+            }
+        }
+        const auto Result = MakeShared<FVoxelFloatBuffer>(Compute());
+        FScopeLock Lock(&Mutex);
+        if (!Tiles.Contains(Key))
+        {
+            // Bound retained float payload to 80 MiB per game stamp.
+            constexpr int32 Capacity = 320;
+            if (Slots.Num() == Capacity)
+            {
+                Tiles.Remove(Slots[Oldest]);
+                Slots[Oldest] = Key;
+                Oldest = (Oldest + 1) % Capacity;
+            }
+            else
+            {
+                Slots.Add(Key);
+            }
+            Tiles.Add(Key, Result);
+        }
+        return Result;
+    }
+};
 
 bool FCLSphericalHeightmapPlacement::ToChart(double Radius, const FVector& Direction, FVector2D& Chart) const
 {
@@ -143,6 +203,11 @@ bool FCLPlanetStampRuntime::Initialize(FVoxelDependencyCollector& Dependencies)
             FString Error;
             Scene = FCLScene::FromPlanet(RecipePlan, Error);
             if (!Scene) return false;
+            const UWorld* World = GetWorld().Resolve();
+            if (World && World->IsGameWorld() && !Stamp.bSectionPreview && !Stamp.bCaveInspectionPreview)
+            {
+                BaseDistances = MakeShared<FCLBaseDistanceCache>();
+            }
         }
         if((RecipePlan->MaterialLayers||RecipePlan->Volumes||(RecipePlan->Caves&&RecipePlan->Caves->Cutters)||Stamp.Window.bEnabled)&&!Scene)return false; // Shared body-space composition requires a whole-body scene.
     }
@@ -317,8 +382,21 @@ FVoxelFloatBuffer FCLPlanetStampRuntime::SampleDistances(const FVoxelQuery& Quer
 void FCLPlanetStampRuntime::Apply(const FVoxelVolumeBulkQuery& Query, const FVoxelVolumeTransform& Transform) const
 {
     if (!AffectShape()) return;
-    FVoxelStampUtilities::ApplyDistances(*this, Query, Transform,
-        SampleDistances(Query.Query, FVoxelStampUtilities::ComputePositions(Query, Transform)));
+    const auto Compute = [&]
+    {
+        return SampleDistances(Query.Query, FVoxelStampUtilities::ComputePositions(Query, Transform));
+    };
+    // Retain full-resolution mesh tiles (normally 36 cubed). Small invoker
+    // and decoration queries would evict the working set before the first cut.
+    if (BaseDistances && Query.Query.LOD == 0 && Query.Num() >= 32768 && Query.Num() <= 65536)
+    {
+        const auto Tile = BaseDistances->Get(Query, Transform, Compute);
+        FVoxelStampUtilities::ApplyDistances(*this, Query, Transform, *Tile);
+    }
+    else
+    {
+        FVoxelStampUtilities::ApplyDistances(*this, Query, Transform, Compute());
+    }
 }
 
 void FCLPlanetStampRuntime::Apply(const FVoxelVolumeSparseQuery& Query, const FVoxelVolumeTransform& Transform) const

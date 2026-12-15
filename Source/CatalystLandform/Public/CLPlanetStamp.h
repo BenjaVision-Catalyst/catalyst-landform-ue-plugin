@@ -90,6 +90,7 @@ struct CATALYSTLANDFORM_API FCLPlanetStampRuntime : public FVoxelVolumeStampRunt
     /** Shared XYZ scene for recipe-only spherical terrain with matching radii.
      * Actor/planar/custom-radius profiles retain their pinned legacy path. */
     TSharedPtr<const FCLScene> Scene;
+    TSharedPtr<class FCLBaseDistanceCache> BaseDistances;
     TSharedPtr<const FCLCompiledCaveVolume> InspectionCutters;
 
     virtual bool Initialize(FVoxelDependencyCollector& Dependencies) override;
