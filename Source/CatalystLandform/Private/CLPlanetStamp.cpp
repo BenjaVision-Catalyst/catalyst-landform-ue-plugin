@@ -33,10 +33,16 @@ class FCLBaseDistanceCache
             return HashCombineFast(GetTypeHash(Key.Start), GetTypeHash(Key.Min));
         }
     };
+    struct FTile
+    {
+        FCriticalSection Mutex;
+        TSharedPtr<const FVoxelFloatBuffer> Distances;
+    };
     struct FTileSet
     {
         FCriticalSection Mutex;
-        TMap<FKey, TSharedPtr<const FVoxelFloatBuffer>> Tiles;
+        TMap<FKey, TSharedPtr<FTile>> Tiles;
+
         TArray<FKey> Slots;
         int32 Oldest = 0;
     };
@@ -128,31 +134,36 @@ public:
             Transform.Position, Transform.Rotation, Transform.Scale};
         const bool bSmall = Query.Num() <= 4096;
         FTileSet& Set = bSmall ? Small : Mesh;
+        TSharedPtr<FTile> Tile;
         {
             FScopeLock Lock(&Set.Mutex);
-            if (const auto* Existing = Set.Tiles.Find(Key))
+            Tile = Set.Tiles.FindRef(Key);
+            if (!Tile)
             {
-                return *Existing;
+                const int32 Capacity = bSmall ? 4096 : 320;
+                if (Set.Slots.Num() == Capacity)
+                {
+                    Set.Tiles.Remove(Set.Slots[Set.Oldest]);
+                    Set.Slots[Set.Oldest] = Key;
+                    Set.Oldest = (Set.Oldest + 1) % Capacity;
+                }
+                else
+                {
+                    Set.Slots.Add(Key);
+                }
+                Tile = MakeShared<FTile>();
+                Set.Tiles.Add(Key, Tile);
             }
         }
-        const auto Result = MakeShared<FVoxelFloatBuffer>(Compute());
-        FScopeLock Lock(&Set.Mutex);
-        if (!Set.Tiles.Contains(Key))
+        // Collision, scenery and rendering may request the same cold tile.
+        // Only serialise those callers. Sampling is synchronous and invokes
+        // the base scene directly without re-entering the VPP layer.
+        FScopeLock Lock(&Tile->Mutex);
+        if (!Tile->Distances)
         {
-            const int32 Capacity = bSmall ? 4096 : 320;
-            if (Set.Slots.Num() == Capacity)
-            {
-                Set.Tiles.Remove(Set.Slots[Set.Oldest]);
-                Set.Slots[Set.Oldest] = Key;
-                Set.Oldest = (Set.Oldest + 1) % Capacity;
-            }
-            else
-            {
-                Set.Slots.Add(Key);
-            }
-            Set.Tiles.Add(Key, Result);
+            Tile->Distances = MakeShared<FVoxelFloatBuffer>(Compute());
         }
-        return Result;
+        return Tile->Distances;
     }
 };
 
