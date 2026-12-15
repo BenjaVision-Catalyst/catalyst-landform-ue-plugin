@@ -1,6 +1,5 @@
 #include "CLPlanetStamp.h"
 #include "VoxelQuery.h"
-#include "Misc/ScopeExit.h"
 #include "VoxelLinearColorMetadata.h"
 #include "UObject/StrongObjectPtr.h"
 #include "CLPlanetShape.h"
@@ -15,7 +14,7 @@
 #include "VoxelBlendModeUtilities.h"
 #include "Engine/World.h"
 
-// Only cache immutable per-recipe distances. Composition, sculpt stamps, material
+// Cache only immutable per-recipe inputs. Composition, sculpt stamps, material
 // queries and collision still see the current VPP layer on every evaluation.
 class FCLBaseDistanceCache
 {
@@ -34,10 +33,92 @@ class FCLBaseDistanceCache
             return HashCombineFast(GetTypeHash(Key.Start), GetTypeHash(Key.Min));
         }
     };
-    FCriticalSection Mutex;
-    TMap<FKey, TSharedPtr<const FVoxelFloatBuffer>> Tiles;
-    TArray<FKey> Slots;
-    int32 Oldest = 0;
+    struct FTileSet
+    {
+        FCriticalSection Mutex;
+        TMap<FKey, TSharedPtr<const FVoxelFloatBuffer>> Tiles;
+        TArray<FKey> Slots;
+        int32 Oldest = 0;
+    };
+    FTileSet Mesh;
+    FTileSet Small;
+
+public:
+    struct FVertex
+    {
+        FVoxelSurfaceTypeBlend Surface;
+        FLinearColor Rock;
+        float Distance;
+    };
+
+    // The mesher revisits the same vertices after a nearby subtraction.
+    // Compare exact stamp-local positions so newly exposed vertices always
+    // evaluate the recipe at their own coordinates.
+    bool SampleVertices(const FVoxelDoubleVectorBuffer& Positions, TArray<FVertex>& Out,
+        TFunctionRef<bool(const FVoxelDoubleVectorBuffer&, TArrayView<FVertex>)> Compute)
+    {
+        Out.SetNum(Positions.Num());
+        TArray<int32> Missing;
+        {
+            FReadScopeLock Lock(VertexLock);
+            for (int32 Index = 0; Index < Positions.Num(); ++Index)
+            {
+                if (const FVertex* Cached = Vertices.Find(Positions[Index]))
+                {
+                    Out[Index] = *Cached;
+                }
+                else
+                {
+                    Missing.Add(Index);
+                }
+            }
+        }
+        if (Missing.IsEmpty())
+        {
+            return true;
+        }
+        FVoxelDoubleVectorBuffer Points;
+        Points.Allocate(Missing.Num());
+        for (int32 I = 0; I < Missing.Num(); ++I)
+        {
+            Points.Set(I, Positions[Missing[I]]);
+        }
+        TArray<FVertex> Values;
+        Values.SetNum(Missing.Num());
+        if (!Compute(Points, Values))
+        {
+            return false;
+        }
+        FWriteScopeLock Lock(VertexLock);
+        for (int32 I = 0; I < Missing.Num(); ++I)
+        {
+            Out[Missing[I]] = Values[I];
+            const FVector Point = Points[I];
+            if (Vertices.Contains(Point))
+            {
+                continue;
+            }
+            constexpr int32 Capacity = 131072;
+            if (VertexSlots.Num() == Capacity)
+            {
+                Vertices.Remove(VertexSlots[OldestVertex]);
+                VertexSlots[OldestVertex] = Point;
+                OldestVertex = (OldestVertex + 1) % Capacity;
+            }
+            else
+            {
+                VertexSlots.Add(Point);
+            }
+            Vertices.Add(Point, Values[I]);
+        }
+        return true;
+    }
+
+private:
+    FRWLock VertexLock;
+    TMap<FVector, FVertex> Vertices;
+    TArray<FVector> VertexSlots;
+    int32 OldestVertex = 0;
 
 public:
     TSharedPtr<const FVoxelFloatBuffer> Get(const FVoxelVolumeBulkQuery& Query, const FVoxelVolumeTransform& Transform,
@@ -45,30 +126,31 @@ public:
     {
         const FKey Key{Query.Start, Query.Indices.Min, Query.Indices.Max, Query.Step,
             Transform.Position, Transform.Rotation, Transform.Scale};
+        const bool bSmall = Query.Num() <= 4096;
+        FTileSet& Set = bSmall ? Small : Mesh;
         {
-            FScopeLock Lock(&Mutex);
-            if (const auto* Existing = Tiles.Find(Key))
+            FScopeLock Lock(&Set.Mutex);
+            if (const auto* Existing = Set.Tiles.Find(Key))
             {
                 return *Existing;
             }
         }
         const auto Result = MakeShared<FVoxelFloatBuffer>(Compute());
-        FScopeLock Lock(&Mutex);
-        if (!Tiles.Contains(Key))
+        FScopeLock Lock(&Set.Mutex);
+        if (!Set.Tiles.Contains(Key))
         {
-            // Bound retained float payload to 80 MiB per game stamp.
-            constexpr int32 Capacity = 320;
-            if (Slots.Num() == Capacity)
+            const int32 Capacity = bSmall ? 4096 : 320;
+            if (Set.Slots.Num() == Capacity)
             {
-                Tiles.Remove(Slots[Oldest]);
-                Slots[Oldest] = Key;
-                Oldest = (Oldest + 1) % Capacity;
+                Set.Tiles.Remove(Set.Slots[Set.Oldest]);
+                Set.Slots[Set.Oldest] = Key;
+                Set.Oldest = (Set.Oldest + 1) % Capacity;
             }
             else
             {
-                Slots.Add(Key);
+                Set.Slots.Add(Key);
             }
-            Tiles.Add(Key, Result);
+            Set.Tiles.Add(Key, Result);
         }
         return Result;
     }
@@ -386,9 +468,10 @@ void FCLPlanetStampRuntime::Apply(const FVoxelVolumeBulkQuery& Query, const FVox
     {
         return SampleDistances(Query.Query, FVoxelStampUtilities::ComputePositions(Query, Transform));
     };
-    // Retain full-resolution mesh tiles (normally 36 cubed). Small invoker
-    // and decoration queries would evict the working set before the first cut.
-    if (BaseDistances && Query.Query.LOD == 0 && Query.Num() >= 32768 && Query.Num() <= 65536)
+    // Separate pools keep frequent small queries from evicting full mesh
+    // tiles. Retained float buffers are bounded to 64 and 80 MiB respectively.
+    if (BaseDistances && Query.Query.LOD == 0 &&
+        ((Query.Num() >= 512 && Query.Num() <= 4096) || (Query.Num() >= 32768 && Query.Num() <= 65536)))
     {
         const auto Tile = BaseDistances->Get(Query, Transform, Compute);
         FVoxelStampUtilities::ApplyDistances(*this, Query, Transform, *Tile);
@@ -406,6 +489,50 @@ void FCLPlanetStampRuntime::Apply(const FVoxelVolumeSparseQuery& Query, const FV
     const bool Metadata=AffectMetadata()&&Query.MetadatasToQuery.Num()>0&&RuntimeMetadata->ShouldCompute(Query);
     if(!AffectShape()&&!Surfaces&&!Metadata&&!Rock)return;
     const auto Positions=FVoxelStampUtilities::ComputePositions(Query,Transform);FVoxelFloatBuffer Alphas;
+    if (BaseDistances && Surfaces && Query.Query.LOD == 0 && Positions.Num() >= 32 && Positions.Num() <= 65536)
+    {
+        using FVertex = FCLBaseDistanceCache::FVertex;
+        TArray<FVertex> Samples;
+        const bool bValid = BaseDistances->SampleVertices(Positions, Samples, [&](const FVoxelDoubleVectorBuffer& Points, TArrayView<FVertex> Out)
+        {
+            const auto Distances = SampleDistances(Query.Query, Points);
+            TArray<FVector> Body;
+            Body.Reserve(Points.Num());
+            for (int32 I = 0; I < Points.Num(); ++I)
+            {
+                Body.Add(SamplingFrame.NativeToBodyMeters(Points[I]));
+            }
+            TArray<FCLMaterialSample> Materials;
+            FString Error;
+            const bool bSampled = Scene->SampleMaterials({Body}, Materials, Error, true);
+            checkf(bSampled, TEXT("Material composition failed: %s"), *Error);
+            if (!bSampled) return false;
+            const auto Types = NativeMaterialTypes(Materials, *RecipePlan->Surfaces);
+            for (int32 I = 0; I < Points.Num(); ++I)
+            {
+                Out[I] = {Types[I], Materials[I].Properties, Distances[I]};
+            }
+            return true;
+        });
+        if (!bValid) return;
+        FVoxelFloatBuffer Distances;
+        FVoxelSurfaceTypeBlendBuffer Types;
+        FVoxelLinearColorBuffer Properties;
+        Distances.Allocate(Samples.Num());
+        Types.Allocate(Samples.Num());
+        if (Rock) Properties.Allocate(Samples.Num());
+        for (int32 I = 0; I < Samples.Num(); ++I)
+        {
+            Distances.Set(I, Samples[I].Distance);
+            Types.Set(I, Samples[I].Surface);
+            if (Rock) Properties.Set(I, Samples[I].Rock);
+        }
+        FVoxelStampUtilities::ApplyDistances(*this, Query, Transform, Distances, AffectShape(), &Alphas);
+        FVoxelStampUtilities::ApplySurfaceTypes(Query, Types, Alphas);
+        if (Metadata) FVoxelStampUtilities::ApplyMetadatas(Query, *RuntimeMetadata, {}, Alphas);
+        if (Rock) RockMetadata.IndirectBlend(Query.Indirection, Properties, Alphas, Query.IndirectMetadata.FindChecked(RockMetadata));
+        return;
+    }
     FVoxelStampUtilities::ApplyDistances(*this,Query,Transform,SampleDistances(Query.Query,Positions),AffectShape(),(Surfaces||Metadata||Rock)?&Alphas:nullptr);
     TArray<FCLMaterialSample> Materials;
     if(Scene&&(Surfaces||Rock))
