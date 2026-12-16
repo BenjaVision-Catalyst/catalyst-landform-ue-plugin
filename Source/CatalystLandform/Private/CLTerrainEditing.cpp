@@ -1,4 +1,5 @@
 #include "CLPlanet.h"
+#include "Scene/CLScene.h"
 #include "CLExcavationShape.h"
 #include "Buffer/VoxelFloatBuffers.h"
 #include "Engine/World.h"
@@ -249,6 +250,83 @@ struct FCLTerrainEditState
         }
     }
 
+    // Pending removals may be newer than State. Use the same interpolated
+    // field that VPP will receive to exclude them from the receipt.
+    bool IsExcavated(const FVector& Position) const
+    {
+        const FIntVector Key = TileOf(FloorPoint(Position / Step));
+        const FCLEditRegion* Region = Regions.Find(Key);
+        return Region && Region->Shape.Distance(Position - FVector(Key) * (Step * FRegionShape::Width)) <= 0.f;
+    }
+
+    bool Measure(TConstArrayView<FTransform> Cells, const FCLBodyFrame& Frame,
+        const FTransform& Native, const FVoxelState& State, const FCLPlanetStampRuntime& Runtime,
+        FCLTerrainRecovery& Receipt) const
+    {
+        // Full dimensions and centres in body metres. Each cell is sampled
+        // independently so packing simultaneous cuts never changes their price.
+        TArray<FVector> Body;
+        TArray<int32> Ends;
+        for (const auto& Cell : Cells)
+        {
+            const FVector Size = Cell.GetScale3D();
+            const FVector Resolution = Size * (100. / (Step * FRegionShape::Divisions));
+            if (Cell.ContainsNaN() || Resolution.GetMin() <= 0. || Resolution.GetMax() > 32.) return false;
+            const FIntVector Count(FMath::CeilToInt(Resolution.X), FMath::CeilToInt(Resolution.Y), FMath::CeilToInt(Resolution.Z));
+            if (Body.Num() + Count.X * Count.Y * Count.Z > 65536) return false;
+            VisitBox(FIntVector::ZeroValue, Count - FIntVector(1), [&](const FIntVector& I)
+            {
+                Body.Add(Cell.TransformPosition((FVector(I) + .5) / FVector(Count) - .5));
+            });
+            Ends.Add(Body.Num());
+        }
+        const int32 Total = Body.Num();
+        if (!Total) return false;
+        FVoxelDoubleVectorBuffer Points;
+        Points.Allocate(Total);
+        for (int32 I = 0; I < Total; ++I)
+        {
+            Points.Set(I, Native.TransformPosition(Frame.BodyToNativeCentimeters(Body[I])));
+        }
+        const auto Values = Voxel::ExecuteSynchronously([&]
+        {
+            return Voxel::AsyncTask([&State, &Points]
+            {
+                FVoxelDependencyCollector Dependencies(STATIC_FNAME("Landform.Recovery"));
+                const FVoxelQuery Query(0, *State.Layers, *State.SurfaceTypeTable, Dependencies);
+                return Query.SampleVolumeLayer(State.Config->LayerToRender, Points);
+            });
+        });
+        if (Values->Num() != Total) return false;
+        FString Error;
+        const auto Scene = Runtime.Scene ? Runtime.Scene : FCLScene::FromPlanet(Runtime.RecipePlan, Error);
+        TArray<FCLMaterialSample> Layers;
+        if (!Scene || !Scene->SampleMaterials({MakeArrayView(Body)}, Layers, Error, false) || Layers.Num() != Total) return false;
+        int32 CellIndex = 0;
+        for (int32 I = 0; I < Total; ++I)
+        {
+            if (I == Ends[CellIndex]) ++CellIndex;
+            const FCLRockSample& Rock = Layers[I].Material;
+            const float Distance = (*Values)[I];
+            if (!FMath::IsFinite(Distance)) return false;
+            if (Distance >= 0.f || IsExcavated(Frame.BodyToNativeCentimeters(Body[I]))) continue;
+            if (!Rock.bValid || Rock.SurfaceId.IsNone()) continue;
+            const auto& Cell = Cells[CellIndex];
+            auto* Entry = Receipt.Materials.FindByPredicate([&](const FCLRecoveredMaterial& M)
+            {
+                return M.CellIndex == CellIndex && M.SurfaceId == Rock.SurfaceId && M.SurfaceRevision == Rock.SurfaceRevision;
+            });
+            if (!Entry)
+            {
+                Entry = &Receipt.Materials.Add_GetRef({Rock.SurfaceId, Rock.SurfaceRevision, Cell.GetLocation(), 0., CellIndex});
+            }
+            const FVector Size = Cell.GetScale3D();
+            const int32 Samples = Ends[CellIndex] - (CellIndex ? Ends[CellIndex - 1] : 0);
+            Entry->CubicMeters += Size.X * Size.Y * Size.Z / Samples;
+        }
+        return true;
+    }
+
     void Apply(const FVector& Center, const FVector& Half, const FQuat& Rotation,
         const FTransform& Native, const FVoxelState& State, TArray<FIntVector>& Fragments)
     {
@@ -329,6 +407,27 @@ struct FCLTerrainEditState
     }
 };
 
+bool ACLPlanet::PreviewTerrainRecovery(TConstArrayView<FTransform> Boxes, FCLTerrainRecovery& Preview) const
+{
+    Preview = {};
+    if (!IsInGameThread() || !TerrainStamp || !GetSamplingRuntime() || !IsRuntimeCreated() || VoxelSize <= 0) return false;
+    const auto Runtime = GetRuntime();
+    const auto State = Runtime ? Runtime->GetState() : nullptr;
+    if (!State || !State->IsRendered()) return false;
+    const FTransform Native = TerrainStamp->GetComponentTransform();
+    const FCLBodyFrame Frame = SamplingWindow.bEnabled ? SamplingWindow.Frame() : FCLBodyFrame{};
+    TArray<FTransform> Cells;
+    for (const auto& Box : Boxes)
+    {
+        Cells.Emplace(Frame.BodyFromLocal * Native.GetRotation().Inverse() * Box.GetRotation(),
+            Frame.NativeToBodyMeters(Native.InverseTransformPosition(Box.GetLocation())), Box.GetScale3D() * .02);
+    }
+    FCLTerrainEditState Empty;
+    Empty.Step = double(VoxelSize) / FRegionShape::Divisions;
+    const auto& Edits = TerrainEdits ? *TerrainEdits : Empty;
+    return Edits.Measure(Cells, Frame, Native, *State, *GetSamplingRuntime(), Preview);
+}
+
 int32 ACLPlanet::GetTerrainEditCount() const
 {
     return TerrainEdits ? TerrainEdits->History.Num() : 0;
@@ -339,8 +438,10 @@ int32 ACLPlanet::GetExcavationRegionCount() const
     return TerrainEdits ? TerrainEdits->Regions.Num() : 0;
 }
 
-bool ACLPlanet::RemoveTerrainBox(const FVector& CenterMeters, const FVector& SizeMeters, const FQuat& Rotation)
+bool ACLPlanet::RemoveTerrainBox(const FVector& CenterMeters, const FVector& SizeMeters, const FQuat& Rotation,
+    FCLTerrainRecovery* Recovery, FIntPoint Columns)
 {
+    if (Recovery) *Recovery = {};
     if (!IsInGameThread() || !GetWorld() || !GetWorld()->IsGameWorld() || GetNetMode() != NM_Standalone
         || !IsRuntimeCreated() || !IsVoxelWorldReady()
         || !TerrainStamp || !GetSamplingRuntime() || CenterMeters.ContainsNaN() || SizeMeters.ContainsNaN()
@@ -370,10 +471,29 @@ bool ACLPlanet::RemoveTerrainBox(const FVector& CenterMeters, const FVector& Siz
     if (Edits.Step && Edits.Step != Step) return false;
     Edits.Step = Step;
     FCLRemoval Edit{CenterMeters, SizeMeters, Rotation, GetWorld()->GetTimeSeconds(), {}};
+    FCLTerrainRecovery Measured;
+    if (Recovery)
+    {
+        if (Columns.X < 1 || Columns.Y < 1 || int64(Columns.X) * Columns.Y > 65536) return false;
+        const FVector Cell = SizeMeters / FVector(Columns.X, Columns.Y, 1.);
+        TArray<FTransform> Cells;
+        for (int32 Y = 0; Y < Columns.Y; ++Y)
+        for (int32 X = 0; X < Columns.X; ++X)
+        {
+            const FVector Offset = FVector(X + .5, Y + .5, .5) * Cell - SizeMeters * .5;
+            Cells.Emplace(Rotation, CenterMeters + Rotation.RotateVector(Offset), Cell);
+        }
+        if (!Edits.Measure(Cells, Frame, Native, *State, *GetSamplingRuntime(), Measured)) return false;
+    }
     Edits.Apply(Center, SizeMeters * 50. + FVector(Step), Orientation, Native, *State, Edit.Fragments);
     if (Edits.Dirty.IsEmpty()) return true;
     Edits.History.Add(MoveTemp(Edit));
     Edits.Publish(*this);
+    if (Recovery)
+    {
+        Measured.EditIndex = Edits.History.Num();
+        *Recovery = MoveTemp(Measured);
+    }
     // Publication normally waits for every generating PCG component in the world.
     // Let this local collision and mesh change publish independently of scenery.
     if (PendingTerrainEdits++ == 0)

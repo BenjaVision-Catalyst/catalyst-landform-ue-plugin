@@ -6,6 +6,23 @@
 #include "CLPlanetStamp.h"
 #include "CLPlanet.generated.h"
 
+// Measured inside the requested box only. Locations and dimensions are
+// body metres. A clipped course contributes its actual physical volume.
+struct FCLRecoveredMaterial
+{
+    FName SurfaceId;
+    int32 SurfaceRevision = 0;
+    FVector CellCenterMeters;
+    double CubicMeters = 0.;
+    int32 CellIndex = 0;
+};
+
+struct FCLTerrainRecovery
+{
+    int32 EditIndex = 0;
+    TArray<FCLRecoveredMaterial> Materials;
+};
+
 class FCLGroundSurfaceSampler;
 struct FCLTerrainEditState;
 class UVoxelStampComponent;
@@ -37,7 +54,10 @@ public:
     ACLPlanet();
     /** Standalone runtime subtraction. The box is in body metres, with full edge lengths.
      * True means queued. Collision and the exposed material must be queried again. */
-    bool RemoveTerrainBox(const FVector& CenterMeters, const FVector& SizeMeters, const FQuat& Rotation);
+    bool RemoveTerrainBox(const FVector& CenterMeters, const FVector& SizeMeters, const FQuat& Rotation,
+        FCLTerrainRecovery* Recovery = nullptr, FIntPoint Columns = FIntPoint(1, 1));
+    /** World-space boxes use half extents in cm. Read-only, never returns an edit index. */
+    bool PreviewTerrainRecovery(TConstArrayView<FTransform> Boxes, FCLTerrainRecovery& Preview) const;
     int32 GetTerrainEditCount() const;
     int32 GetExcavationRegionCount() const;
     bool IsTerrainEditPending() const { return PendingTerrainEdits > 0; }
