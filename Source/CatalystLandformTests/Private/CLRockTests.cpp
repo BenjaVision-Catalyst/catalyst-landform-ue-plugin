@@ -171,7 +171,7 @@ bool FCLRockPaletteTest::RunTest(const FString&)
                     const int32 Unit=R.Rock.Units.IndexOfByPredicate([&](const FCLRockUnit& U){return U.Id==G.UnitId;});
                     CSV+=FString::Printf(TEXT("%.6f,%.6f,%d,%lld,%d\n"),V.X,V.Z,Unit,G.StratumIndex,V.Length()<=R.RadiusMeters+Heights[I]?1:0);
                 }
-                TestTrue(TEXT("Character field section exports"),FFileHelper::SaveStringToFile(CSV,*(Folder/FString::Printf(TEXT("character-%02d.csv"),FMath::RoundToInt(Position*100)))));
+                TestTrue(TEXT("Character field section exports"),FFileHelper::SaveStringToFile(CSV,*(Folder/FString::Printf(TEXT("character-%02d.csv"),FMath::RoundToInt32(Position*100)))));
             }
         }
         for(int32 I=0;I<=200;++I)

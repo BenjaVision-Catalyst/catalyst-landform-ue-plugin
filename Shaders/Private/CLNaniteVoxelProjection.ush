@@ -33,9 +33,16 @@ void CLVoxelNativeTransforms(FPrimitiveSceneData P,FInstanceSceneData I,FInstanc
     const bool Active=Cluster.bSkinning&&V.bIsDeforming&&((P.Flags&PRIMITIVE_SCENE_DATA_FLAG_SKINNED_MESH)!=0);
     if(IsAssemblyPartCluster(Visible))
     {
+#if NANITE_USE_RAYTRACING_UNIFORM_BUFFER && defined(NANITE_USE_ASSEMBLY_TRANSFORMS)
+        // Match UE 5.9 NaniteVertexDeformation. Ray tracing exposes only the
+        // current hierarchy transform, not a current/previous buffer pair.
+        Current=(float4x3)LoadNaniteHierarchyAssemblyTransform(P.NaniteAssemblyTransformOffset,Visible.AssemblyTransformIndex);
+        Previous=Current;
+#else
         const float4x4 Part=LoadNaniteAssemblyTransform(Visible.AssemblyTransformIndex);
         Current=(float4x3)Part;
         Previous=Active?(float4x3)LoadNaniteAssemblyTransform(Visible.AssemblyTransformIndex+1):Current;
+#endif
     }
 #if USE_SKINNING
     else if(Active) SampleVoxelPerBrickSkinningTransforms(I,LoadSkinningHeader(I.PrimitiveId),Brick,Current,Previous);

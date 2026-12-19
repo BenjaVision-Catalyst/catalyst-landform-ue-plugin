@@ -3610,7 +3610,7 @@ bool FCLVolcanicArcDesignerTest::RunTest(const FString&)
             int32 Count=0;const auto Probe=N->SamplePublishedVerticesForTesting(Count);Test->TestTrue(TEXT("Stock native VPP supplies visible arc geometry"),Count>100&&Probe.SourcePoints.Num()>100);
             const FString Dir=FPaths::ProjectSavedDir()/TEXT("Verification/volcanic-arc");IFileManager::Get().MakeDirectory(*Dir,true);
             auto Capture=[&](TSharedRef<SWidget> Widget,const FString& Name){TArray<FColor> Pixels;FIntVector Size;if(Test->TestTrue(TEXT("Actual Planet editor capture"),FSlateApplication::Get().TakeScreenshot(Widget,Pixels,Size))){TArray64<uint8> PNG;FImageUtils::PNGCompressImageArray(Size.X,Size.Y,Pixels,PNG);FFileHelper::SaveArrayToFile(PNG,*(Dir/Name));}};
-            Capture(E->GetToolkitHost()->GetParentWidget(),FString::Printf(TEXT("planet-%02d.png"),FMath::RoundToInt(Positions[Stage]*100)));Capture(E->Globe.ToSharedRef(),FString::Printf(TEXT("surface-%02d.png"),FMath::RoundToInt(Positions[Stage]*100)));
+            Capture(E->GetToolkitHost()->GetParentWidget(),FString::Printf(TEXT("planet-%02d.png"),FMath::RoundToInt32(Positions[Stage]*100)));Capture(E->Globe.ToSharedRef(),FString::Printf(TEXT("surface-%02d.png"),FMath::RoundToInt32(Positions[Stage]*100)));
             Records.Add(FString::Printf(TEXT("{\"character\":%.4f,\"nativeVertices\":%d,\"heightMeters\":%.6f,\"incisionMeters\":%.6f,\"secondaryHeight\":%.6f}"),Positions[Stage],Count,Current->VolcanicArc.HeightMeters,Current->VolcanicArc.IncisionMeters,Current->VolcanicArc.SecondaryHeight));
             ++Stage;Ready=0;Start=Now;
             if(Stage==Positions.Num())

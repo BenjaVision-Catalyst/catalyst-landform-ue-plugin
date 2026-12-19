@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate an isolated UE 5.8.4 Nanite shader overlay. Engine/vendor files are read-only."""
+"""Generate an isolated UE 5.8.4 or 5.9.0 Nanite shader overlay. Engine/vendor files are read-only."""
 import argparse,hashlib,json,shutil
 from pathlib import Path
 
@@ -14,6 +14,19 @@ FACTORY='NaniteVertexFactory.ush'
 QUALIFIED={'NaniteClusterCulling.usf': 'f0b346d438bdb6341dbf7c2c1f22eea128ec317906ac1cef1a0abf52cac1d4e3', 'NaniteInstanceCulling.usf': 'f214ee73b1270693035a1d03f1ea4d15c39fc20e228ca718f42c0e80c8d4654a', 'NaniteSplit.usf':'70ead0045a88b225dfcc9120f5c12f08da57700f98a3c997b0df5e4c403a3a9a'}
 QUALIFIED[HIERARCHY]='2dfadc8ee7903405120b35ae09cacbe2fb130018d3defe56d374ffed19917e86'
 QUALIFIED.update({RASTER:'dcaacb83fa783de248fdc9520f735807c2800a3136407bfe19d9b6a80b871094',DEFORM:'3a84d28118722010935fff299b366727d7c6ba698f215bdbc337ef0f522d293d',FACTORY:'3e90b65214073e5b4ef95caa506b9c6fe47bfc32e3cadb2b7fcac5a33540e947'})
+
+UE59 = {'NaniteClusterCulling.usf': 'd9474321f8feb80e5d995004dce45ffe4ff75e030f8413dc7bbaf3b0102cc13b', 'NaniteInstanceCulling.usf': '6e7aec30e794c877dbfbae6603a5ef088b2e6a9786c7301837c06fe6da8b5da9', 'NaniteSplit.usf': '72dfc4a9a4fc9603d60edcfb3aa693f9b6792e21652e486c5167631dd7a29663', 'NaniteInstanceHierarchyCulling.usf': 'b370cc2ed2567f19cb82924c16792f544091776c6f5c603f942edecd991ce61d', 'NaniteRasterizer.usf': '48b30117b61050f9bfc9ef3cce53880f1a1b4d6198770aaacca2dce153b4f0a5', 'NaniteVertexDeformation.ush': '08a843897d8150f6eb702fb550007dfb3de71f36422cb1e8e6173db6bc7e33ed', 'NaniteVertexFactory.ush': 'b71e203be4d2b11f2eb93db49aa9e202141d4192113ef342bf66a0853d2a1b12'}
+
+# ApplyVoxelShaderHooks resolves the project mapping before the engine path.
+# Accept only the exact before/after pair for Voxel dev fe0820948 on UE 5.9.0.
+VOXEL_59 = {
+    'NaniteRasterizationCommon.ush': (
+        'fa50e4719ffbb1ad35f5f50b8c725c9fd2552eabb908ad521339275b567aef5f',
+        '1ea1229bc1d11386cf40f45003d94e9385109e4e030547c8bf50d87d5a67e03f'),
+    FACTORY: (
+        '4481e881d228b17f93bf350a153438a69ef13c42535caef163f86ea5411ed42e',
+        '65a53a417a25d52e5606b370bb81d2a0d332630d731a13c45db4ef53ad249edf'),
+}
 
 def digest(data):return hashlib.sha256(data).hexdigest()
 def patched(name,data):
@@ -90,12 +103,14 @@ def patched(name,data):
 
 def stage(project,engine):
     version=json.loads((engine/'Engine/Build/Build.version').read_text())
-    if tuple(version[k] for k in ['MajorVersion','MinorVersion','PatchVersion'])!=(5,8,4):raise ValueError('Only UE 5.8.4 is qualified')
+    release = (version['MajorVersion'], version['MinorVersion'], version['PatchVersion'])
+    pins = {(5,8,4): QUALIFIED, (5,9,0): UE59}.get(release)
+    if not pins: raise ValueError(f'Unsupported engine version {release}')
     source=engine/'Engine/Shaders/Private/Nanite'
-    for name,sha in QUALIFIED.items():
+    for name,sha in pins.items():
         if digest((source/name).read_bytes())!=sha:raise ValueError('Unknown engine shader: '+name)
     # Validate every modification before creating any output.
-    changes={name:patched(name,(source/name).read_bytes()) for name in QUALIFIED}
+    changes={name:patched(name,(source/name).read_bytes()) for name in pins}
     target=project/'Saved/NaniteProjection/EngineShaders/Nanite'
     manifest_path=target.parent.parent/'manifest.json'
     if target.exists():
@@ -107,12 +122,19 @@ def stage(project,engine):
             expected.update(previous['patched_sha256'])
             expected['CLProjectionOverlayMarker.ush']=digest(b'#define CL_NANITE_PROJECTION_OVERLAY_VERSION 1\n')
         actual={p.relative_to(target).as_posix():digest(p.read_bytes()) for p in target.rglob('*') if p.is_file()}
+        if release == (5,9,0) and all(actual.get(n) == after for n, (_, after) in VOXEL_59.items()):
+            for name, (before, after) in VOXEL_59.items():
+                clean = changes.get(name, (source/name).read_bytes())
+                if digest(clean) != before or expected.get(name) not in (before, after):
+                    raise ValueError('Incompatible Voxel shader overlay: ' + name)
+                expected[name] = after
+                changes[name] = (target/name).read_bytes()
         if actual!=expected:raise ValueError('Unrelated edits in generated overlay; no files written')
         shutil.rmtree(target)
     shutil.copytree(source,target)
     for name,data in changes.items():(target/name).write_bytes(data)
     (target/'CLProjectionOverlayMarker.ush').write_text('#define CL_NANITE_PROJECTION_OVERLAY_VERSION 3\n')
-    manifest=dict(overlay_version=3,engine_version='5.8.4',original_sha256=QUALIFIED,patched_sha256={n:digest(d) for n,d in changes.items()})
+    manifest=dict(overlay_version=3,engine_version='.'.join(map(str,release)),original_sha256=pins,patched_sha256={n:digest(d) for n,d in changes.items()})
     manifest['output_sha256']={p.relative_to(target).as_posix():digest(p.read_bytes()) for p in sorted(target.rglob('*')) if p.is_file()}
     (target.parent.parent/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
     return manifest

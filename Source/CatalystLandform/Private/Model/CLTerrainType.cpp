@@ -114,7 +114,7 @@ void UCLTerrainTypeAsset::PostDuplicate(EDuplicateMode::Type DuplicateMode)
     if (DuplicateMode == EDuplicateMode::Normal) TerrainType.Id = FGuid::NewGuid();
 }
 FString UCLTerrainTypeAsset::GetSummaryText() const
-{ if(TerrainType.Rift.IsActive())return FString::Printf(TEXT("%s: Rift Character %d"),*TerrainType.Name,FMath::RoundToInt(TerrainType.Rift.Character*100)); return FString::Printf(TEXT("%s: %d noise layers; planet guides supplied by context"), *TerrainType.Name, TerrainType.NoiseLayers.Num()); }
+{ if(TerrainType.Rift.IsActive())return FString::Printf(TEXT("%s: Rift Character %d"),*TerrainType.Name,FMath::RoundToInt32(TerrainType.Rift.Character*100)); return FString::Printf(TEXT("%s: %d noise layers; planet guides supplied by context"), *TerrainType.Name, TerrainType.NoiseLayers.Num()); }
 bool UCLTerrainTypeAsset::ValidatePayload(FString& Error) const { return TerrainType.Validate(Error); }
 void UCLTerrainTypeAsset::CollectValidationMessages(TArray<FCFValidationMessage>& Messages) const
 {

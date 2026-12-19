@@ -10,7 +10,7 @@ class OverlayTests(unittest.TestCase):
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name)
   self.project=self.root/'Project';self.engine=self.root/'EngineRoot';self.source=self.engine/'Engine/Shaders/Private/Nanite';self.source.mkdir(parents=True)
-  version=self.engine/'Engine/Build/Build.version';version.parent.mkdir(parents=True);version.write_text(json.dumps(dict(MajorVersion=5,MinorVersion=8,PatchVersion=4)))
+  version=self.engine/'Engine/Build/Build.version';version.parent.mkdir(parents=True);shutil.copyfile(engine_source.parents[2]/'Build/Build.version',version)
   for name in overlay.QUALIFIED:shutil.copyfile(engine_source/name,self.source/name)
   (self.source/'Other.ush').write_text('// untouched engine fixture\n')
  def test_isolated_idempotent(self):

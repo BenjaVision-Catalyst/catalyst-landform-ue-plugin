@@ -43,7 +43,7 @@ public:
         if (GCLNaniteProjectionOverlay && !FPlatformProperties::RequiresCookedData())
         {
             const auto Version = FEngineVersion::Current();
-            checkf(Version.GetMajor()==5 && Version.GetMinor()==8 && Version.GetPatch()==4, TEXT("Nanite projection overlay requires qualified UE 5.8.4"));
+            checkf(Version.GetMajor()==5 && ((Version.GetMinor()==8 && Version.GetPatch()==4) || (Version.GetMinor()==9 && Version.GetPatch()==0)), TEXT("Nanite projection overlay requires UE 5.8.4 or 5.9.0"));
             const FString Directory = FPaths::ProjectSavedDir() / TEXT("NaniteProjection/EngineShaders/Nanite");
             checkf(IFileManager::Get().FileExists(*(Directory / TEXT("CLProjectionOverlayMarker.ush"))), TEXT("Run stage-nanite-projection.py before enabling projection shaders"));
             AddShaderSourceDirectoryMapping(TEXT("/Engine/Private/Nanite"), Directory);
