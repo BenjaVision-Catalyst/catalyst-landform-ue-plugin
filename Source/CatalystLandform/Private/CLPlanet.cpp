@@ -173,9 +173,14 @@ void ACLPlanet::PostRegisterAllComponents()
     if (IsTemplate()) return;
     // Recreate the nonserialized sampling/preview snapshot after all level
     // actors have registered, rather than requiring an edit after reopening.
-    FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateWeakLambda(this, [this](float)
+    const bool bStartup = GetWorld() && GetWorld()->IsGameWorld() && !HasActorBegunPlay();
+    FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateWeakLambda(this, [this, bStartup](float)
     {
-        if (!bRuntimeRecipeApplied && GetWorld() && !GetWorld()->bIsTearingDown) RebuildTerrain();
+        if (bRuntimeRecipeApplied || !GetWorld() || GetWorld()->bIsTearingDown) return false;
+        // BeginPlay builds the game stamp before VPP creates its runtime. Replacing
+        // it here would invalidate that first set of meshes and colliders.
+        if (bStartup && HasActorBegunPlay() && SamplingRuntime) return false;
+        RebuildTerrain();
         return false;
     }));
 }
