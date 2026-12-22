@@ -52,7 +52,7 @@ class CATALYSTLANDFORM_API ACLPlanet : public AVoxelWorld
     GENERATED_BODY()
 public:
     ACLPlanet();
-    /** Standalone runtime subtraction. The box is in body metres, with full edge lengths.
+    /** Runtime subtraction. Clients replay geometry only. Only the authority may request recovery. The box is in body metres, with full edge lengths.
      * True means queued. Collision and the exposed material must be queried again. */
     bool RemoveTerrainBox(const FVector& CenterMeters, const FVector& SizeMeters, const FQuat& Rotation,
         FCLTerrainRecovery* Recovery = nullptr, FIntPoint Columns = FIntPoint(1, 1));

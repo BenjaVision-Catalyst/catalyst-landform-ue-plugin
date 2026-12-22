@@ -442,7 +442,7 @@ bool ACLPlanet::RemoveTerrainBox(const FVector& CenterMeters, const FVector& Siz
     FCLTerrainRecovery* Recovery, FIntPoint Columns)
 {
     if (Recovery) *Recovery = {};
-    if (!IsInGameThread() || !GetWorld() || !GetWorld()->IsGameWorld() || GetNetMode() != NM_Standalone
+    if (!IsInGameThread() || !GetWorld() || !GetWorld()->IsGameWorld() || (GetNetMode() == NM_Client && Recovery)
         || !IsRuntimeCreated() || !IsVoxelWorldReady()
         || !TerrainStamp || !GetSamplingRuntime() || CenterMeters.ContainsNaN() || SizeMeters.ContainsNaN()
         || SizeMeters.GetMin() <= 0. || !Rotation.IsNormalized() || VoxelSize <= 0)
