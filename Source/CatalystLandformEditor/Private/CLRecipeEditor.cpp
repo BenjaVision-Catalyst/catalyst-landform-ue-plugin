@@ -677,8 +677,8 @@ static bool SetFirstPlanetRock(FCLRockLayer& Layer,const FCLCompiledSurfaceLibra
     Add(6, TEXT("Quartzite"), ECLRockLithology::Metamorphic, 0.88, TEXT("StrongRock"));
     Add(7, TEXT("Basalt"), ECLRockLithology::MaficVolcanic, 0.79, TEXT("StrongRock"));
     Add(8, TEXT("Loam"), ECLRockLithology::Clastic, 0.1, TEXT("Soil"), ECLRockOccurrence::Surface, NAME_None, 65, 2, ECLRockSetting::GentleLand);
-    Add(9, TEXT("RiverSand"), ECLRockLithology::Clastic, 0.12, TEXT("Alluvium"), ECLRockOccurrence::Surface, NAME_None, 60, 2, ECLRockSetting::Terrace);
-    Add(10, TEXT("RiverGravel"), ECLRockLithology::Clastic, 0.18, TEXT("Scree"), ECLRockOccurrence::Surface, NAME_None, 42, 2, ECLRockSetting::Terrace);
+    Add(9, TEXT("Sand"), ECLRockLithology::Clastic, 0.12, TEXT("Alluvium"), ECLRockOccurrence::Surface, NAME_None, 60, 2, ECLRockSetting::SandSheet);
+    Add(10, TEXT("Gravel"), ECLRockLithology::Clastic, 0.18, TEXT("Scree"), ECLRockOccurrence::Surface, NAME_None, 42, 2, ECLRockSetting::GravelBed);
     Add(11, TEXT("PottersClay"), ECLRockLithology::Clastic, 0.19, TEXT("Soil"), ECLRockOccurrence::Surface, NAME_None, 35, 3, ECLRockSetting::Terrace);
     Add(12, TEXT("Flint"), ECLRockLithology::Crystalline, 0.65, TEXT("StrongRock"), ECLRockOccurrence::Pocket, TEXT("Limestone"), 15, 2);
     Add(13, TEXT("FireClay"), ECLRockLithology::Clastic, 0.24, TEXT("Soil"), ECLRockOccurrence::Lens, TEXT("Sandstone"), 22, 4);
@@ -2668,6 +2668,11 @@ bool FCLFirstPlanetRockTest::RunTest(const FString&)
     Editor->CloseWindow(EAssetEditorCloseReason::AssetEditorHostClosed);
     if(!TestEqual(TEXT("Local materials"),Selected.Rock.Units.Num(),34)||
        !TestEqual(TEXT("Host-bound or surface rules"),Selected.Rock.Occurrences.Num(),27))return false;
+    for(const auto& Rule:Selected.Rock.Occurrences)
+    {
+        if(Rule.Setting==ECLRockSetting::SandSheet)TestEqual(TEXT("Ordinary sand"),Rule.Material,FName("Sand"));
+        if(Rule.Setting==ECLRockSetting::GravelBed)TestEqual(TEXT("Loose gravel"),Rule.Material,FName("Gravel"));
+    }
     auto WithoutPalette=Selected;
     WithoutPalette.Rock=Original.Rock;
     WithoutPalette.SchemaVersion=Original.SchemaVersion;

@@ -65,7 +65,7 @@ enum class ECLRockOccurrence : uint8 { Lens, Vein, Pocket, Surface };
 
 /** Regional eligibility, evaluated on the original exterior before excavation. */
 UENUM(BlueprintType)
-enum class ECLRockSetting : uint8 { Any, GentleLand, Terrace, Shore, BasinMargin, Upland };
+enum class ECLRockSetting : uint8 { Any, GentleLand, Terrace, Shore, BasinMargin, Upland, SandSheet, GravelBed };
 
 struct FCLRockSite
 {

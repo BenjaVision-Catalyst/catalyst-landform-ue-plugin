@@ -21,6 +21,14 @@ bool FCLFirstPlanetAccessTest::RunTest(const FString&)
     for(FName Reserved:{FName("Scheelite"),FName("Rutile"),FName("Bastnaesite")})
         TestFalse(TEXT("Offworld unit"),Recipe.Rock.Units.ContainsByPredicate([&](const auto& U){return U.Name==Reserved;}));
     if(!TestEqual(TEXT("Mineable units"),Recipe.Rock.Units.Num(),34))return false;
+    for(const auto& Unit:Recipe.Rock.Units)
+    {
+        const auto* Rule=Recipe.Rock.Occurrences.FindByPredicate([&](const auto& R){return R.Material==Unit.Name;});
+        if(Unit.Name==TEXT("Sand"))TestTrue(TEXT("Sand sheets"),Rule&&Rule->Setting==ECLRockSetting::SandSheet);
+        if(Unit.Name==TEXT("Gravel"))TestTrue(TEXT("Gravel beds"),Rule&&Rule->Setting==ECLRockSetting::GravelBed);
+    }
+    for(FName Required:{FName("Sand"),FName("Gravel"),FName("QuartzSand")})
+        TestTrue(TEXT("Loose resource in saved planet"),Recipe.Rock.Units.ContainsByPredicate([&](const auto& U){return U.Name==Required;}));
     const auto Plan=FCLPlanetCompiler::Compile(Recipe,Error);
     auto Scene=Plan?FCLScene::FromPlanet(Plan,Error):nullptr;
     if(!Scene||!Plan->Rock){AddError(Error);return false;}

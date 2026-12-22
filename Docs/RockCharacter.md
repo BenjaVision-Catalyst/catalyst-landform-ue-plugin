@@ -29,7 +29,11 @@ when a rule requests a geographic setting. Such recipes need an OceanHeight
 guide. The analysis does not enable watershed terrain conditioning.
 
 A setting restricts a local rule to gentle land, terraces, shoreline, dry
-basin margins or uplands. **Belt scale** in metres controls an optional
+basin margins, uplands, sand sheets or gravel beds. Sand and gravel share
+terraces and beaches. Sand also gathers on gentle ground with low runoff,
+while gravel can occur on steeper slopes. Outside terraces both fill bare
+host between local mineral exposures. These rules name the material
+independently of its source. Quartz sand keeps its own shore rule. **Belt scale** in metres controls an optional
 second, broader seeded field in restored rock coordinates. Zero disables
 this restriction. A positive scale must be at least the local spacing.
 Neither field follows the camera, the player or an excavation.

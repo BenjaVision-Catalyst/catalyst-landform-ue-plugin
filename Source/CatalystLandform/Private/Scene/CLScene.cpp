@@ -178,7 +178,12 @@ bool FCLScene::BuildRockSettings(FString& Error)
         }
         auto Allow=[&](ECLRockSetting Setting){RockSettings[I]|=1u<<uint8(Setting);};
         if(MaxGrade<.55)Allow(ECLRockSetting::GentleLand);
-        if(MaxGrade<.75&&(Channel||Elevation<90))Allow(ECLRockSetting::Terrace);
+        const bool Terrace=MaxGrade<.75&&(Channel||Elevation<90);
+        if(Terrace)Allow(ECLRockSetting::Terrace);
+        // Bars and beaches share stock with inland sheets and the foot of rocky slopes.
+        const bool LowRunoff=!Channel&&C.AccumulatedAreaSquareMeters<Analysis.ChannelAreaSquareMeters;
+        if(Terrace||(LowRunoff&&MaxGrade<.35))Allow(ECLRockSetting::SandSheet);
+        if(Terrace||(MaxGrade>=.35&&MaxGrade<.8))Allow(ECLRockSetting::GravelBed);
         if(MaxGrade<.75&&Elevation<35)Allow(ECLRockSetting::Shore);
         if(Basin&&C.AccumulatedAreaSquareMeters<Analysis.ChannelAreaSquareMeters)Allow(ECLRockSetting::BasinMargin);
         if(Elevation>70&&MaxGrade<.8)Allow(ECLRockSetting::Upland);

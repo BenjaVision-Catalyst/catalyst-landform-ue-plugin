@@ -142,7 +142,7 @@ bool FCLCompiledRock::CompilePalette(FString& Error)
             !FMath::IsFinite(Rule.ThicknessMeters)||Rule.ThicknessMeters<.1||Rule.ThicknessMeters>Rule.SpacingMeters||
             !FMath::IsFinite(Rule.BeltScaleMeters)||Rule.BeltScaleMeters<0||
             (Rule.BeltScaleMeters>0&&Rule.BeltScaleMeters<Rule.SpacingMeters)||
-            uint8(Rule.Setting)>uint8(ECLRockSetting::Upland)||uint8(Rule.Form)>uint8(ECLRockOccurrence::Surface))
+            uint8(Rule.Setting)>uint8(ECLRockSetting::GravelBed)||uint8(Rule.Form)>uint8(ECLRockOccurrence::Surface))
         {
             Error=TEXT("Invalid or repeated Rock occurrence: ")+Rule.Material.ToString();
             return false;
@@ -190,6 +190,7 @@ bool FCLCompiledRock::CompilePalette(FString& Error)
 
 void FCLCompiledRock::ResolveLocal(FPoint& Point,const FVector3d& Position,FCLRockSite Column) const
 {
+    int32 LooseCover=INDEX_NONE;
     // Only the primary bed's compiled candidates are visited. No random stream per sample.
     for(const FLocalUnit& Rule:LocalByHost[Point.Unit])
     {
@@ -218,9 +219,23 @@ void FCLCompiledRock::ResolveLocal(FPoint& Point,const FVector3d& Position,FCLRo
         if(!Hit)continue;
         // Coherent enrichment in restored rock coordinates, independent of the local seam scale.
         if(Rule.BeltScale>0&&FMath::PerlinNoise3D(Position/Rule.BeltScale-Rule.Offset)<.26)continue;
+        // Thick terrace deposits can bury an exposure. Windblown sheets and slope debris
+        // outside those terraces fill bare host between outcrops and weathered caps.
+        const bool Terrace=(Column.Settings&(1u<<uint8(ECLRockSetting::Terrace)))!=0;
+        if(!Terrace&&(Rule.SettingMask==1u<<uint8(ECLRockSetting::SandSheet)||
+                     Rule.SettingMask==1u<<uint8(ECLRockSetting::GravelBed)))
+        {
+            if(LooseCover==INDEX_NONE)LooseCover=Rule.Unit;
+            continue;
+        }
         Point.Unit=Point.Other=Rule.Unit;
         Point.Alpha=1.;
         return;
+    }
+    if(LooseCover!=INDEX_NONE)
+    {
+        Point.Unit=Point.Other=LooseCover;
+        Point.Alpha=1.;
     }
 }
 
