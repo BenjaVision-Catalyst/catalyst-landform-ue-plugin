@@ -63,6 +63,16 @@ struct CATALYSTLANDFORM_API FCLRockBedStatistics
 UENUM(BlueprintType)
 enum class ECLRockOccurrence : uint8 { Lens, Vein, Pocket, Surface };
 
+/** Regional eligibility, evaluated on the original exterior before excavation. */
+UENUM(BlueprintType)
+enum class ECLRockSetting : uint8 { Any, GentleLand, Terrace, Shore, BasinMargin, Upland };
+
+struct FCLRockSite
+{
+    double Depth=-1;
+    uint32 Settings=1; // Any
+};
+
 /** Local units are excluded from the bed sequence. A surface rule uses original exterior depth. */
 USTRUCT(BlueprintType)
 struct CATALYSTLANDFORM_API FCLRockOccurrenceRule
@@ -70,6 +80,9 @@ struct CATALYSTLANDFORM_API FCLRockOccurrenceRule
     GENERATED_BODY()
     UPROPERTY(EditAnywhere,BlueprintReadWrite) FName Material;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) ECLRockOccurrence Form=ECLRockOccurrence::Lens;
+    UPROPERTY(EditAnywhere,BlueprintReadWrite) ECLRockSetting Setting=ECLRockSetting::Any;
+    /** Optional regional enrichment. Zero leaves the entire eligible host available. */
+    UPROPERTY(EditAnywhere,BlueprintReadWrite,meta=(ClampMin="0",ForceUnits="m")) double BeltScaleMeters=0;
     /** Leave empty for any bed. */
     UPROPERTY(EditAnywhere,BlueprintReadWrite) FName Host;
     UPROPERTY(EditAnywhere,BlueprintReadWrite,meta=(ClampMin="1",ForceUnits="m")) double SpacingMeters=30;
@@ -194,14 +207,16 @@ public:
 private:
     struct FPoint {int32 Unit=0,Other=0;int64 Bed=0;double Alpha=1;};
     friend class FCLScene;
-    FCLRockSample SampleMaterial(const FVector3d& Position, FCLSurfaceWeights* Surfaces, double ExteriorDepth=-1) const;
+    FCLRockSample SampleMaterial(const FVector3d& Position, FCLSurfaceWeights* Surfaces, FCLRockSite Column={}) const;
     bool CompilePalette(FString& Error);
-    void ResolveLocal(FPoint& Point,const FVector3d& Position,double ExteriorDepth) const;
+    void ResolveLocal(FPoint& Point,const FVector3d& Position,FCLRockSite Column) const;
     struct FLocalUnit
     {
         int32 Unit;
         FVector Offset;
         ECLRockOccurrence Form;
+        uint32 SettingMask;
+        double BeltScale;
         double Spacing;
         double Thickness;
     };
@@ -209,9 +224,10 @@ private:
     TArray<int32> Beds;
     int32 Interbed=INDEX_NONE;
     int32 BasementUnit=0;
-    bool bSurfaceUnits=false;
+    bool bNeedsColumn=false;
+    bool bNeedsRegions=false;
     void WriteSurfaces(const FPoint& Point, FCLSurfaceWeights& Surfaces) const;
-    FPoint Classify(const FVector3d&,double ExteriorDepth=-1)const;
+    FPoint Classify(const FVector3d&,FCLRockSite Column={})const;
     FPoint ClassifyFinite(const FVector3d&)const;
     double DeformationMeters(const FVector3d& UnitDirection,double* Extension=nullptr) const;
     // Immutable double-precision contacts + palette indices; no per-view state.

@@ -37,6 +37,10 @@ public:
     bool SampleSurfaces(const FCLSceneQuery& Query, TArray<FCLSceneSurfaceSample>& Out, FString& Error) const;
 
 private:
+    TSharedPtr<const class FCLCompiledWatershed> RockDrainage;
+    TArray<uint32> RockSettings;
+    bool BuildRockSettings(FString& Error);
+    TArray<FCLRockSite> RockSites(TConstArrayView<FVector> Positions) const;
     bool SampleBaseSurfaces(const FCLSceneQuery&,TArray<FCLSceneSurfaceSample>&,FString&)const;
     explicit FCLScene(TSharedPtr<const FCLCompiledPlanetRecipe> InPlan);
     const TSharedPtr<const FCLCompiledPlanetRecipe> RadialPlan;

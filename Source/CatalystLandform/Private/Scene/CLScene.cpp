@@ -36,7 +36,9 @@ TSharedPtr<const FCLScene> FCLScene::FromPlanet(TSharedPtr<const FCLCompiledPlan
         Error = TEXT("Planet scene requires a compiled whole spherical planet, not a local or face-scoped plan");
         return nullptr;
     }
-    return MakeShareable(new FCLScene(MoveTemp(Plan)));
+    TSharedPtr<FCLScene> Scene=MakeShareable(new FCLScene(MoveTemp(Plan)));
+    if(Scene->RadialPlan->Rock&&Scene->RadialPlan->Rock->bNeedsRegions&&!Scene->BuildRockSettings(Error))return nullptr;
+    return Scene;
 }
 
 double FCLScene::OuterRadiusMeters() const { return RadialPlan->RadiusMeters; }
@@ -149,25 +151,69 @@ bool FCLScene::SampleCaveVoid(const FCLSceneQuery& Query,TArray<FCLSceneShapeSam
 }
 
 // Loose Rock material is anchored to the generated exterior, never a live cut.
-static TArray<double> RockDepths(const FCLCompiledPlanetRecipe& Plan,TConstArrayView<FVector> Positions)
+bool FCLScene::BuildRockSettings(FString& Error)
 {
+    // Analyse the uncut exterior once. Never condition terrain or feed material choices back into drainage.
+    FCLWatershedSettings Analysis;
+    Analysis.ValleyWidthMeters=1000;
+    RockDrainage=FCLCompiledWatershed::Compile(Analysis,*RadialPlan,Error,false);
+    if(!RockDrainage)return false;
+    const auto& Cells=RockDrainage->GetCells();
+    const double Sea=RadialPlan->Guides.FindByPredicate([](const auto& G){return G.Name==TEXT("OceanHeight");})->HeightMeters;
+    RockSettings.Init(1,Cells.Num());
+    for(int32 I=0;I<Cells.Num();++I)
+    {
+        const auto& C=Cells[I];
+        if(C.bOcean||C.bLake)continue;
+        const double Elevation=C.HeightMeters-Sea;
+        double MaxGrade=0;
+        bool Channel=false,Basin=false;
+        for(int32 J:C.Neighbours)
+        {
+            const auto& N=Cells[J];
+            const double Run=(C.Direction-N.Direction).Length()*RockDrainage->ReferenceRadiusMeters;
+            MaxGrade=FMath::Max(MaxGrade,FMath::Abs(C.HeightMeters-N.HeightMeters)/Run);
+            Channel|=N.AccumulatedAreaSquareMeters>=Analysis.ChannelAreaSquareMeters&&!N.bOcean;
+            Basin|=N.bLake;
+        }
+        auto Allow=[&](ECLRockSetting Setting){RockSettings[I]|=1u<<uint8(Setting);};
+        if(MaxGrade<.55)Allow(ECLRockSetting::GentleLand);
+        if(MaxGrade<.75&&(Channel||Elevation<90))Allow(ECLRockSetting::Terrace);
+        if(MaxGrade<.75&&Elevation<35)Allow(ECLRockSetting::Shore);
+        if(Basin&&C.AccumulatedAreaSquareMeters<Analysis.ChannelAreaSquareMeters)Allow(ECLRockSetting::BasinMargin);
+        if(Elevation>70&&MaxGrade<.8)Allow(ECLRockSetting::Upland);
+    }
+    return true;
+}
+
+TArray<FCLRockSite> FCLScene::RockSites(TConstArrayView<FVector> Positions) const
+{
+    const auto& Plan=*RadialPlan;
     TArray<FVector> Directions;
     Directions.Reserve(Positions.Num());
     for(const FVector& P:Positions)Directions.Add(IsFinitePosition(P)&&!P.IsNearlyZero()?P.GetSafeNormal():FVector::UpVector);
     TArray<double> Depths;
     Plan.SampleExteriorHeightsMeters(Directions,Depths);
-    for(int32 I=0;I<Depths.Num();++I)Depths[I]+=Plan.RadiusMeters-Positions[I].Length();
-    return Depths;
+    TArray<FCLRockSite> Sites;
+    Sites.SetNum(Depths.Num());
+    for(int32 I=0;I<Depths.Num();++I)
+    {
+        Sites[I].Depth=Depths[I]+Plan.RadiusMeters-Positions[I].Length();
+        if(!RockDrainage)continue;
+        const int32 Cell=RockDrainage->FindCell(Directions[I]);
+        if(RockSettings.IsValidIndex(Cell))Sites[I].Settings=RockSettings[Cell];
+    }
+    return Sites;
 }
 
 bool FCLScene::SampleGeology(const FCLSceneQuery& Query,TArray<FCLRockSample>& Out,FString& Error)const
 {
     Out.Reset();if(!ValidateQuery(Query,Error))return false;Out.SetNum(Query.PositionsMeters.Num());
     if(!RadialPlan->Rock)return true;
-    TArray<double> Depths;
-    if(RadialPlan->Rock->bSurfaceUnits)Depths=RockDepths(*RadialPlan,Query.PositionsMeters);
+    TArray<FCLRockSite> Sites;
+    if(RadialPlan->Rock->bNeedsColumn)Sites=RockSites(Query.PositionsMeters);
     for(int32 I=0;I<Out.Num();++I)Out[I]=RadialPlan->Rock->SampleMaterial(
-        RadialPlan->RockPositionMeters(Query.PositionsMeters[I]),nullptr,Depths.IsEmpty()?-1.:Depths[I]);
+        RadialPlan->RockPositionMeters(Query.PositionsMeters[I]),nullptr,Sites.IsEmpty()?FCLRockSite{}:Sites[I]);
     return true;
 }
 
@@ -250,8 +296,8 @@ bool FCLScene::SampleMaterials(const FCLSceneQuery& Query,TArray<FCLMaterialSamp
 {
     Out.Reset();if(!ValidateQuery(Query,Error))return false;Out.SetNum(Query.PositionsMeters.Num());
     TArray<FCLSceneSurfaceSample> Base;
-    TArray<double> Depths;
-    if(RadialPlan->Rock&&RadialPlan->Rock->bSurfaceUnits)Depths=RockDepths(*RadialPlan,Query.PositionsMeters);
+    TArray<FCLRockSite> Sites;
+    if(RadialPlan->Rock&&RadialPlan->Rock->bNeedsColumn)Sites=RockSites(Query.PositionsMeters);
     const bool bUseBaseSurfaces = SurfaceTypes && !RadialPlan->Rock;
     if(bUseBaseSurfaces&&!SampleBaseSurfaces(Query,Base,Error)){Out.Reset();return false;}
     for(int32 I=0;I<Out.Num();++I)
@@ -265,10 +311,10 @@ bool FCLScene::SampleMaterials(const FCLSceneQuery& Query,TArray<FCLMaterialSamp
         {
             // Resolve the bed once for both rendering and physical properties.
             // Keep prepared cave surfaces when available.
-            const bool bPrepared = Depths.IsEmpty() && SurfaceTypes && RadialPlan->Caves && RadialPlan->Caves->Spatial
+            const bool bPrepared = Sites.IsEmpty() && SurfaceTypes && RadialPlan->Caves && RadialPlan->Caves->Spatial
                 && RadialPlan->Caves->Spatial->TryPreparedSurfaces(P, S.Surfaces);
             S.Substrate = RadialPlan->Rock->SampleMaterial(RadialPlan->RockPositionMeters(P),
-                SurfaceTypes && !bPrepared ? &S.Surfaces : nullptr,Depths.IsEmpty()?-1.:Depths[I]);
+                SurfaceTypes && !bPrepared ? &S.Surfaces : nullptr,Sites.IsEmpty()?FCLRockSite{}:Sites[I]);
             S.Material = S.Substrate;
             if(S.Substrate.bValid)S.Properties=FLinearColor(S.Substrate.MiningResistance,S.Substrate.Erodibility,1,0);
         }

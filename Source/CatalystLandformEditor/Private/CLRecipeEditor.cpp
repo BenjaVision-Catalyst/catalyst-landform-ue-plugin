@@ -647,7 +647,8 @@ static bool SetFirstPlanetRock(FCLRockLayer& Layer,const FCLCompiledSurfaceLibra
     Layer.Units.Reset();
     Layer.Occurrences.Reset();
     auto Add=[&](uint32 Id,FName Name,ECLRockLithology Lithology,double Resistance,FName Art,
-        ECLRockOccurrence Form=ECLRockOccurrence::Lens,FName Host=NAME_None,double Spacing=0,double Thickness=0)
+        ECLRockOccurrence Form=ECLRockOccurrence::Lens,FName Host=NAME_None,double Spacing=0,double Thickness=0,
+        ECLRockSetting Setting=ECLRockSetting::Any,double BeltScale=0)
     {
         auto& Unit=Layer.Units.AddDefaulted_GetRef();
         Unit.Id=FGuid(0x4650524B,1,0,Id);
@@ -662,6 +663,8 @@ static bool SetFirstPlanetRock(FCLRockLayer& Layer,const FCLCompiledSurfaceLibra
             Rule.Material=Name;
             Rule.Host=Host;
             Rule.Form=Form;
+            Rule.Setting=Setting;
+            Rule.BeltScaleMeters=BeltScale;
             Rule.SpacingMeters=Spacing;
             Rule.ThicknessMeters=Thickness;
         }
@@ -673,33 +676,33 @@ static bool SetFirstPlanetRock(FCLRockLayer& Layer,const FCLCompiledSurfaceLibra
     Add(5, TEXT("Marble"), ECLRockLithology::Metamorphic, 0.68, TEXT("MixedRock"));
     Add(6, TEXT("Quartzite"), ECLRockLithology::Metamorphic, 0.88, TEXT("StrongRock"));
     Add(7, TEXT("Basalt"), ECLRockLithology::MaficVolcanic, 0.79, TEXT("StrongRock"));
-    Add(8, TEXT("Loam"), ECLRockLithology::Clastic, 0.1, TEXT("Soil"), ECLRockOccurrence::Surface, NAME_None, 65, 2);
-    Add(9, TEXT("RiverSand"), ECLRockLithology::Clastic, 0.12, TEXT("Alluvium"), ECLRockOccurrence::Surface, TEXT("Sandstone"), 60, 2);
-    Add(10, TEXT("RiverGravel"), ECLRockLithology::Clastic, 0.18, TEXT("Scree"), ECLRockOccurrence::Surface, NAME_None, 42, 2);
-    Add(11, TEXT("PottersClay"), ECLRockLithology::Clastic, 0.19, TEXT("Soil"), ECLRockOccurrence::Surface, TEXT("Limestone"), 35, 3);
+    Add(8, TEXT("Loam"), ECLRockLithology::Clastic, 0.1, TEXT("Soil"), ECLRockOccurrence::Surface, NAME_None, 65, 2, ECLRockSetting::GentleLand);
+    Add(9, TEXT("RiverSand"), ECLRockLithology::Clastic, 0.12, TEXT("Alluvium"), ECLRockOccurrence::Surface, NAME_None, 60, 2, ECLRockSetting::Terrace);
+    Add(10, TEXT("RiverGravel"), ECLRockLithology::Clastic, 0.18, TEXT("Scree"), ECLRockOccurrence::Surface, NAME_None, 42, 2, ECLRockSetting::Terrace);
+    Add(11, TEXT("PottersClay"), ECLRockLithology::Clastic, 0.19, TEXT("Soil"), ECLRockOccurrence::Surface, NAME_None, 35, 3, ECLRockSetting::Terrace);
     Add(12, TEXT("Flint"), ECLRockLithology::Crystalline, 0.65, TEXT("StrongRock"), ECLRockOccurrence::Pocket, TEXT("Limestone"), 15, 2);
     Add(13, TEXT("FireClay"), ECLRockLithology::Clastic, 0.24, TEXT("Soil"), ECLRockOccurrence::Lens, TEXT("Sandstone"), 22, 4);
-    Add(14, TEXT("QuartzSand"), ECLRockLithology::Clastic, 0.14, TEXT("Alluvium"), ECLRockOccurrence::Surface, TEXT("Quartzite"), 70, 2);
+    Add(14, TEXT("QuartzSand"), ECLRockLithology::Clastic, 0.14, TEXT("Alluvium"), ECLRockOccurrence::Surface, NAME_None, 70, 2, ECLRockSetting::Shore);
     Add(15, TEXT("Quartz"), ECLRockLithology::Crystalline, 0.75, TEXT("StrongRock"), ECLRockOccurrence::Vein, TEXT("Granite"), 36, 4);
-    Add(16, TEXT("Cassiterite"), ECLRockLithology::Crystalline, 0.62, TEXT("MixedRock"), ECLRockOccurrence::Pocket, TEXT("Granite"), 32, 3);
-    Add(17, TEXT("Garnet"), ECLRockLithology::Metamorphic, 0.8, TEXT("StrongRock"), ECLRockOccurrence::Pocket, TEXT("Marble"), 22, 3);
-    Add(18, TEXT("Graphite"), ECLRockLithology::Metamorphic, 0.32, TEXT("WeakRock"), ECLRockOccurrence::Lens, TEXT("Slate"), 24, 4);
-    Add(19, TEXT("Pumice"), ECLRockLithology::SilicicVolcanic, 0.21, TEXT("Scree"), ECLRockOccurrence::Surface, TEXT("Basalt"), 45, 3);
+    Add(16, TEXT("Cassiterite"), ECLRockLithology::Crystalline, 0.62, TEXT("MixedRock"), ECLRockOccurrence::Pocket, TEXT("Granite"), 32, 3, ECLRockSetting::Any, 300);
+    Add(17, TEXT("Garnet"), ECLRockLithology::Metamorphic, 0.8, TEXT("StrongRock"), ECLRockOccurrence::Pocket, TEXT("Marble"), 22, 3, ECLRockSetting::Any, 600);
+    Add(18, TEXT("Graphite"), ECLRockLithology::Metamorphic, 0.32, TEXT("WeakRock"), ECLRockOccurrence::Lens, TEXT("Slate"), 24, 4, ECLRockSetting::Any, 300);
+    Add(19, TEXT("Pumice"), ECLRockLithology::SilicicVolcanic, 0.21, TEXT("Scree"), ECLRockOccurrence::Surface, TEXT("Basalt"), 45, 3, ECLRockSetting::Upland);
     Add(20, TEXT("NativeCopper"), ECLRockLithology::Crystalline, 0.53, TEXT("MixedRock"), ECLRockOccurrence::Vein, TEXT("Basalt"), 24, 3);
-    Add(21, TEXT("Lodestone"), ECLRockLithology::Crystalline, 0.62, TEXT("StrongRock"), ECLRockOccurrence::Pocket, TEXT("Basalt"), 32, 3);
+    Add(21, TEXT("Lodestone"), ECLRockLithology::Crystalline, 0.62, TEXT("StrongRock"), ECLRockOccurrence::Pocket, TEXT("Basalt"), 32, 3, ECLRockSetting::Any, 300);
     Add(22, TEXT("Hematite"), ECLRockLithology::Clastic, 0.6, TEXT("MixedRock"), ECLRockOccurrence::Lens, TEXT("Sandstone"), 25, 6);
     Add(23, TEXT("Ochre"), ECLRockLithology::Clastic, 0.18, TEXT("Soil"), ECLRockOccurrence::Surface, TEXT("Sandstone"), 30, 1);
-    Add(24, TEXT("Malachite"), ECLRockLithology::Carbonate, 0.48, TEXT("MixedRock"), ECLRockOccurrence::Lens, TEXT("Limestone"), 27, 4);
-    Add(25, TEXT("Pyrolusite"), ECLRockLithology::Clastic, 0.56, TEXT("MixedRock"), ECLRockOccurrence::Lens, TEXT("Slate"), 30, 3);
-    Add(26, TEXT("Halite"), ECLRockLithology::Evaporite, 0.2, TEXT("WeakRock"), ECLRockOccurrence::Lens, TEXT("Limestone"), 42, 6);
-    Add(27, TEXT("Borax"), ECLRockLithology::Evaporite, 0.19, TEXT("WeakRock"), ECLRockOccurrence::Lens, TEXT("Limestone"), 32, 3);
-    Add(28, TEXT("Bauxite"), ECLRockLithology::Clastic, 0.38, TEXT("MixedRock"), ECLRockOccurrence::Surface, TEXT("Granite"), 80, 5);
-    Add(29, TEXT("Chromite"), ECLRockLithology::Crystalline, 0.74, TEXT("StrongRock"), ECLRockOccurrence::Lens, TEXT("Basalt"), 38, 5);
-    Add(30, TEXT("Pentlandite"), ECLRockLithology::Crystalline, 0.63, TEXT("MixedRock"), ECLRockOccurrence::Lens, TEXT("Basalt"), 34, 4);
-    Add(31, TEXT("Sphalerite"), ECLRockLithology::Crystalline, 0.55, TEXT("MixedRock"), ECLRockOccurrence::Vein, TEXT("Limestone"), 34, 3);
-    Add(32, TEXT("Fluorite"), ECLRockLithology::Crystalline, 0.43, TEXT("MixedRock"), ECLRockOccurrence::Vein, TEXT("Granite"), 30, 3);
-    Add(33, TEXT("Apatite"), ECLRockLithology::Crystalline, 0.54, TEXT("MixedRock"), ECLRockOccurrence::Lens, TEXT("Limestone"), 38, 4);
-    Add(34, TEXT("Spodumene"), ECLRockLithology::Crystalline, 0.7, TEXT("StrongRock"), ECLRockOccurrence::Vein, TEXT("Granite"), 55, 4);
+    Add(24, TEXT("Malachite"), ECLRockLithology::Carbonate, 0.48, TEXT("MixedRock"), ECLRockOccurrence::Lens, TEXT("Limestone"), 27, 4, ECLRockSetting::Any, 300);
+    Add(25, TEXT("Pyrolusite"), ECLRockLithology::Clastic, 0.56, TEXT("MixedRock"), ECLRockOccurrence::Lens, TEXT("Slate"), 30, 3, ECLRockSetting::Any, 600);
+    Add(26, TEXT("Halite"), ECLRockLithology::Evaporite, 0.2, TEXT("WeakRock"), ECLRockOccurrence::Lens, TEXT("Limestone"), 42, 6, ECLRockSetting::BasinMargin);
+    Add(27, TEXT("Borax"), ECLRockLithology::Evaporite, 0.19, TEXT("WeakRock"), ECLRockOccurrence::Lens, TEXT("Limestone"), 32, 3, ECLRockSetting::BasinMargin);
+    Add(28, TEXT("Bauxite"), ECLRockLithology::Clastic, 0.38, TEXT("MixedRock"), ECLRockOccurrence::Surface, TEXT("Granite"), 80, 5, ECLRockSetting::Upland, 600);
+    Add(29, TEXT("Chromite"), ECLRockLithology::Crystalline, 0.74, TEXT("StrongRock"), ECLRockOccurrence::Lens, TEXT("Basalt"), 38, 5, ECLRockSetting::Any, 600);
+    Add(30, TEXT("Pentlandite"), ECLRockLithology::Crystalline, 0.63, TEXT("MixedRock"), ECLRockOccurrence::Lens, TEXT("Basalt"), 34, 4, ECLRockSetting::Any, 600);
+    Add(31, TEXT("Sphalerite"), ECLRockLithology::Crystalline, 0.55, TEXT("MixedRock"), ECLRockOccurrence::Vein, TEXT("Limestone"), 34, 3, ECLRockSetting::Any, 600);
+    Add(32, TEXT("Fluorite"), ECLRockLithology::Crystalline, 0.43, TEXT("MixedRock"), ECLRockOccurrence::Vein, TEXT("Granite"), 30, 3, ECLRockSetting::Any, 600);
+    Add(33, TEXT("Apatite"), ECLRockLithology::Crystalline, 0.54, TEXT("MixedRock"), ECLRockOccurrence::Lens, TEXT("Limestone"), 38, 4, ECLRockSetting::Any, 600);
+    Add(34, TEXT("Spodumene"), ECLRockLithology::Crystalline, 0.7, TEXT("StrongRock"), ECLRockOccurrence::Vein, TEXT("Granite"), 55, 4, ECLRockSetting::Any, 600);
     Layer.FoldCompetentUnit=Layer.Units[0].Id; // Granite
     Layer.InterbedUnit=Layer.Units[3].Id; // Slate
     for(auto& Unit:Layer.Units)
@@ -2640,6 +2643,8 @@ bool FCLFirstPlanetRockTest::RunTest(const FString&)
         auto* Source=LoadObject<UCLPlanetRecipeAsset>(nullptr,*Path);
         if(!TestNotNull(TEXT("Saved planet for read-only review"),Source))return false;
         A->Recipe=Source->Recipe;
+        // Make the preset a real undoable change even on an already configured planet.
+        if(A->Recipe.Rock.Occurrences.Num()==27)A->Recipe.Rock.Occurrences[0].SpacingMeters+=1;
     }
     else
     {
@@ -2728,6 +2733,9 @@ bool FCLFirstPlanetRockTest::RunTest(const FString&)
     }
     for(const auto& U:Selected.Rock.Units)TestTrue(*FString::Printf(TEXT("Sampled %s"),*U.Name.ToString()),Observed.Contains(U.Name));
     AddInfo(FString::Printf(TEXT("Rock palette survey: %d materials in %d substrate samples"),Observed.Num(),Count));
+    Reordered.Occurrences[0].BeltScaleMeters=.5;
+    TestFalse(TEXT("Belt smaller than local spacing rejected"),Compile(Reordered).IsValid());
+    Reordered.Occurrences[0].BeltScaleMeters=0;
     Reordered.Occurrences[0].Host=TEXT("MissingHost");
     TestFalse(TEXT("Invalid host rejected"),Compile(Reordered).IsValid());
     return true;

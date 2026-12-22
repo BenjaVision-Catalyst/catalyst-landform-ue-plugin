@@ -20,6 +20,24 @@ explicit current recipe; tests use transient planets and never save authoring
 experiments. The user's live unsaved authoring session must not be closed or
 replaced as part of testing.
 
+## Regional occurrences
+
+**Use FirstPlanet materials** installs seven bed materials and 27 local rules.
+Any hosted rule needs its original bed. Surface depth and regional eligibility
+use the uncut terrain. The scene derives a drainage mesh in read-only mode
+when a rule requests a geographic setting. Such recipes need an OceanHeight
+guide. The analysis does not enable watershed terrain conditioning.
+
+A setting restricts a local rule to gentle land, terraces, shoreline, dry
+basin margins or uplands. **Belt scale** in metres controls an optional
+second, broader seeded field in restored rock coordinates. Zero disables
+this restriction. A positive scale must be at least the local spacing.
+Neither field follows the camera, the player or an excavation.
+
+Use scene geology queries for the substrate and scene material queries
+for the result after cover. A bare bed query lacks an original exterior and
+cannot identify geographically restricted or shallow occurrences.
+
 ## Curated family
 
 Character follows independent smooth tracks rather than increasing all controls

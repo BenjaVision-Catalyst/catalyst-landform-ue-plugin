@@ -24,7 +24,7 @@ TVoxelFuture<FCLRockSample> UCLRockQueryLibrary::QueryRock(ACLPlanet* Planet,con
         const auto& Q=Data->GetValue()[0];if(!FMath::IsFinite(Q.Value)||Q.Value>2)return S;
         const auto* V=Q.MetadataToValue.Find(Metadata);if(!V)return S;
         const FLinearColor Props=V->Get<FLinearColor>();if(!FMath::IsFinite(Props.R)||!FMath::IsFinite(Props.G)||!FMath::IsFinite(Props.B)||!FMath::IsFinite(Props.A)||Props.B<.99f)return S;
-        FString Error;const auto Scene=FCLScene::FromPlanet(Snapshot->RecipePlan,Error);TArray<FCLMaterialSample> Materials;
+        FString Error;const auto Scene=Snapshot->Scene?Snapshot->Scene:FCLScene::FromPlanet(Snapshot->RecipePlan,Error);TArray<FCLMaterialSample> Materials;
         if(!Scene||!Scene->SampleMaterials({MakeArrayView(&Body,1)},Materials,Error,false)||Materials.Num()!=1)return S;
         S=Materials[0].Material;if(!S.bValid&&Props.A<.5f)return S;
         S.MiningResistance=FMath::Clamp(double(Props.R),0.,1.);S.Erodibility=FMath::Clamp(double(Props.G),0.,1.);S.PlacedFraction=FMath::Clamp(double(Props.A),0.,1.);

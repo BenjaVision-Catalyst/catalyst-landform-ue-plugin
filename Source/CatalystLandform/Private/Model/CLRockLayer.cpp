@@ -140,7 +140,9 @@ bool FCLCompiledRock::CompilePalette(FString& Error)
         const int32* Index=Names.Find(Rule.Material);
         if(!Index||Local.Contains(*Index)||!FMath::IsFinite(Rule.SpacingMeters)||Rule.SpacingMeters<1||
             !FMath::IsFinite(Rule.ThicknessMeters)||Rule.ThicknessMeters<.1||Rule.ThicknessMeters>Rule.SpacingMeters||
-            uint8(Rule.Form)>uint8(ECLRockOccurrence::Surface))
+            !FMath::IsFinite(Rule.BeltScaleMeters)||Rule.BeltScaleMeters<0||
+            (Rule.BeltScaleMeters>0&&Rule.BeltScaleMeters<Rule.SpacingMeters)||
+            uint8(Rule.Setting)>uint8(ECLRockSetting::Upland)||uint8(Rule.Form)>uint8(ECLRockOccurrence::Surface))
         {
             Error=TEXT("Invalid or repeated Rock occurrence: ")+Rule.Material.ToString();
             return false;
@@ -171,10 +173,11 @@ bool FCLCompiledRock::CompilePalette(FString& Error)
         const FGuid Key=FGuid::Combine(Namespace,Units[Index].Id);
         FRandomStream Stream(int32(GetTypeHash(Key)));
         const FVector Offset=Stream.VRand()*103.;
-        bSurfaceUnits|=Rule.Form==ECLRockOccurrence::Surface;
+        bNeedsRegions|=Rule.Setting!=ECLRockSetting::Any;
+        bNeedsColumn|=bNeedsRegions||Rule.Form==ECLRockOccurrence::Surface;
         for(int32 I=0;I<Units.Num();++I)
             if(!Local.Contains(I)&&(Rule.Host.IsNone()||Units[I].Name==Rule.Host))
-                LocalByHost[I].Add({Index,Offset,Rule.Form,Rule.SpacingMeters,Rule.ThicknessMeters});
+                LocalByHost[I].Add({Index,Offset,Rule.Form,1u<<uint8(Rule.Setting),Rule.BeltScaleMeters,Rule.SpacingMeters,Rule.ThicknessMeters});
     }
     for(auto& Rules:LocalByHost)
         Rules.Sort([&](const FLocalUnit& A,const FLocalUnit& B)
@@ -185,13 +188,14 @@ bool FCLCompiledRock::CompilePalette(FString& Error)
     return true;
 }
 
-void FCLCompiledRock::ResolveLocal(FPoint& Point,const FVector3d& Position,double ExteriorDepth) const
+void FCLCompiledRock::ResolveLocal(FPoint& Point,const FVector3d& Position,FCLRockSite Column) const
 {
     // Only the primary bed's compiled candidates are visited. No random stream per sample.
     for(const FLocalUnit& Rule:LocalByHost[Point.Unit])
     {
+        if(!(Column.Settings&Rule.SettingMask))continue;
         const bool Surface=Rule.Form==ECLRockOccurrence::Surface;
-        if(Surface&&(ExteriorDepth<0||ExteriorDepth>=Rule.Thickness))continue;
+        if(Surface&&(Column.Depth<0||Column.Depth>=Rule.Thickness))continue;
         const FVector Q=Position/Rule.Spacing+Rule.Offset;
         const double Noise=FMath::PerlinNoise3D(Q);
         const double Ratio=Rule.Thickness/Rule.Spacing;
@@ -199,7 +203,7 @@ void FCLCompiledRock::ResolveLocal(FPoint& Point,const FVector3d& Position,doubl
         switch(Rule.Form)
         {
         case ECLRockOccurrence::Surface:
-            Hit=Noise>.18+.32*ExteriorDepth/Rule.Thickness;
+            Hit=Noise>.18+.32*Column.Depth/Rule.Thickness;
             break;
         case ECLRockOccurrence::Lens:
             Hit=Noise>.32&&FMath::Abs(FMath::PerlinNoise3D(Q+Position.GetSafeNormal()*3.))<Ratio;
@@ -212,17 +216,19 @@ void FCLCompiledRock::ResolveLocal(FPoint& Point,const FVector3d& Position,doubl
             break;
         }
         if(!Hit)continue;
+        // Coherent enrichment in restored rock coordinates, independent of the local seam scale.
+        if(Rule.BeltScale>0&&FMath::PerlinNoise3D(Position/Rule.BeltScale-Rule.Offset)<.26)continue;
         Point.Unit=Point.Other=Rule.Unit;
         Point.Alpha=1.;
         return;
     }
 }
 
-FCLCompiledRock::FPoint FCLCompiledRock::Classify(const FVector3d& P,double ExteriorDepth)const
+FCLCompiledRock::FPoint FCLCompiledRock::Classify(const FVector3d& P,FCLRockSite Column)const
 {
-    if(ProvinceBase)return ProvinceBase->Classify(ProvinceReferencePosition(P),ExteriorDepth);
+    if(ProvinceBase)return ProvinceBase->Classify(ProvinceReferencePosition(P),Column);
     FPoint Point=ClassifyFinite(P);
-    if(!Layer.Occurrences.IsEmpty())ResolveLocal(Point,P,ExteriorDepth);
+    if(!Layer.Occurrences.IsEmpty())ResolveLocal(Point,P,Column);
     return Point;
 }
 TSharedPtr<const FCLCompiledRock> FCLCompiledRock::WithProvinceDeformation(TSharedPtr<const FCLCompiledRegionGeneration> P)const
@@ -299,7 +305,7 @@ FCLRockSample FCLCompiledRock::Sample(const FVector3d& P)const
     return SampleMaterial(P, nullptr);
 }
 
-FCLRockSample FCLCompiledRock::SampleMaterial(const FVector3d& P, FCLSurfaceWeights* Surfaces,double ExteriorDepth) const
+FCLRockSample FCLCompiledRock::SampleMaterial(const FVector3d& P, FCLSurfaceWeights* Surfaces,FCLRockSite Column) const
 {
     FCLRockSample S;
     if (P.ContainsNaN() || !FMath::IsFinite(P.SizeSquared()) || P.Length() > Radius)
@@ -312,7 +318,7 @@ FCLRockSample FCLCompiledRock::SampleMaterial(const FVector3d& P, FCLSurfaceWeig
         }
         return S;
     }
-    const FPoint C = Classify(P,ExteriorDepth);
+    const FPoint C = Classify(P,Column);
     if (Surfaces)
     {
         WriteSurfaces(C, *Surfaces);
