@@ -60,6 +60,22 @@ struct CATALYSTLANDFORM_API FCLRockBedStatistics
     double DepthMeters[BinCount]={};
 };
 
+UENUM(BlueprintType)
+enum class ECLRockOccurrence : uint8 { Lens, Vein, Pocket, Surface };
+
+/** Local units are excluded from the bed sequence. A surface rule uses original exterior depth. */
+USTRUCT(BlueprintType)
+struct CATALYSTLANDFORM_API FCLRockOccurrenceRule
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadWrite) FName Material;
+    UPROPERTY(EditAnywhere,BlueprintReadWrite) ECLRockOccurrence Form=ECLRockOccurrence::Lens;
+    /** Leave empty for any bed. */
+    UPROPERTY(EditAnywhere,BlueprintReadWrite) FName Host;
+    UPROPERTY(EditAnywhere,BlueprintReadWrite,meta=(ClampMin="1",ForceUnits="m")) double SpacingMeters=30;
+    UPROPERTY(EditAnywhere,BlueprintReadWrite,meta=(ClampMin="0.1",ForceUnits="m")) double ThicknessMeters=3;
+};
+
 /** Resolved structure controls, not a second height generator. */
 USTRUCT(BlueprintType)
 struct CATALYSTLANDFORM_API FCLRockLayer
@@ -87,6 +103,9 @@ struct CATALYSTLANDFORM_API FCLRockLayer
     UPROPERTY(EditAnywhere,BlueprintReadWrite,meta=(ClampMin="0",ClampMax="0.15")) double FoldShorteningStrain=.08;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) FGuid FoldCompetentUnit;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) FCLRockBedDistribution BedDistribution;
+    /** Optional thin-bed material. Other non-local units form the main sequence. */
+    UPROPERTY(EditAnywhere,BlueprintReadWrite) FGuid InterbedUnit;
+    UPROPERTY(EditAnywhere,BlueprintReadWrite,meta=(TitleProperty="Material")) TArray<FCLRockOccurrenceRule> Occurrences;
     void ApplyProgression(double Position);
     /** Explicit appearance-only rebind; structural and geological values stay exact. */
     bool BindBedrockMaterials(const FCLCompiledSurfaceLibrary& Library,FString& Error);
@@ -175,9 +194,24 @@ public:
 private:
     struct FPoint {int32 Unit=0,Other=0;int64 Bed=0;double Alpha=1;};
     friend class FCLScene;
-    FCLRockSample SampleMaterial(const FVector3d& Position, FCLSurfaceWeights* Surfaces) const;
+    FCLRockSample SampleMaterial(const FVector3d& Position, FCLSurfaceWeights* Surfaces, double ExteriorDepth=-1) const;
+    bool CompilePalette(FString& Error);
+    void ResolveLocal(FPoint& Point,const FVector3d& Position,double ExteriorDepth) const;
+    struct FLocalUnit
+    {
+        int32 Unit;
+        FVector Offset;
+        ECLRockOccurrence Form;
+        double Spacing;
+        double Thickness;
+    };
+    TArray<TArray<FLocalUnit>> LocalByHost;
+    TArray<int32> Beds;
+    int32 Interbed=INDEX_NONE;
+    int32 BasementUnit=0;
+    bool bSurfaceUnits=false;
     void WriteSurfaces(const FPoint& Point, FCLSurfaceWeights& Surfaces) const;
-    FPoint Classify(const FVector3d&)const;
+    FPoint Classify(const FVector3d&,double ExteriorDepth=-1)const;
     FPoint ClassifyFinite(const FVector3d&)const;
     double DeformationMeters(const FVector3d& UnitDirection,double* Extension=nullptr) const;
     // Immutable double-precision contacts + palette indices; no per-view state.

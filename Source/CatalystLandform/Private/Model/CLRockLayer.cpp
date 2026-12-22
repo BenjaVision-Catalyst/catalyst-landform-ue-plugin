@@ -17,6 +17,7 @@ FCLRockLayer::FCLRockLayer()
     TectonicResponse=.32592592592592595;
     FaultThrowRadiusFraction=.001056000000000001;FaultZoneRadiusFraction=.006;
     FoldCompetentUnit=Units[0].Id;
+    InterbedUnit=Units[2].Id;
 }
 const TCHAR* FCLCompiledRock::PropertiesAssetPath(){return TEXT("/CatalystLandform/Rock/MD_RockProperties.MD_RockProperties");}
 bool FCLRockUnit::Validate(FString& Error)const
@@ -28,15 +29,19 @@ bool FCLRockUnit::Validate(FString& Error)const
 }
 bool FCLRockLayer::BindBedrockMaterials(const FCLCompiledSurfaceLibrary& Library,FString& Error)
 {
-    static const FName Materials[]={TEXT("StrongRock"),TEXT("MixedRock"),TEXT("WeakRock")};
-    if(Units.Num()!=UE_ARRAY_COUNT(Materials)){Error=TEXT("Rock material bindings require the three geological units");return false;}
-    int32 Indices[UE_ARRAY_COUNT(Materials)];
+    TArray<int32> Indices;
+    for(const auto& U:Units)
+    {
+        const FName Material=U.Id==FoldCompetentUnit?TEXT("StrongRock"):U.Id==InterbedUnit?TEXT("WeakRock"):TEXT("MixedRock");
+        const int32 Index=Library.Ids.IndexOfByKey(Material);
+        if(Index==INDEX_NONE){Error=TEXT("The configured surface library has no rock material: ")+Material.ToString();return false;}
+        Indices.Add(Index);
+    }
     for(int32 I=0;I<Units.Num();++I)
     {
-        Indices[I]=Library.Ids.IndexOfByKey(Materials[I]);
-        if(Indices[I]==INDEX_NONE){Error=TEXT("The configured surface library has no rock material: ")+Materials[I].ToString();return false;}
+        Units[I].SurfaceId=Library.Ids[Indices[I]];
+        Units[I].SurfaceRevision=Library.Revisions[Indices[I]];
     }
-    for(int32 I=0;I<Units.Num();++I){Units[I].SurfaceId=Materials[I];Units[I].SurfaceRevision=Library.Revisions[Indices[I]];}
     return true;
 }
 FLinearColor FCLCompiledRock::FillProperties(double Resistance,double Erosion)
@@ -45,9 +50,9 @@ TSharedPtr<const FCLCompiledRock> FCLCompiledRock::Compile(const FCLRockLayer& I
 {
     const auto& L=Input;
     auto In=[](double V,double A,double B){return FMath::IsFinite(V)&&V>=A&&V<=B;};
-    if(L.AlgorithmVersion!=5||!In(L.Character,0,1)||!In(R,10,1.e7)||!In(Min,0,R)||!In(Max,Min,R)||L.Units.Num()!=3||
+    if(L.AlgorithmVersion!=5||!In(L.Character,0,1)||!In(R,10,1.e7)||!In(Min,0,R)||!In(Max,Min,R)||L.Units.IsEmpty()||L.Units.Num()>256||
        !In(L.InterbedFraction,0,.8)||!In(L.DipDegrees,0,25)||!In(L.FoldAmplitudeRadiusFraction,0,.05)||!In(L.TectonicResponse,0,1)||!In(L.FaultThrowRadiusFraction,0,.05)||!In(L.FaultZoneRadiusFraction,.0001,.1)||!In(L.CrustDepthRadiusFraction,0,1)||!In(L.ContactFeatherFraction,0,.1)||!In(L.DepositionalVariation,0,1))
-    {Error=TEXT("Rock requires the current metric profile, three units and finite bounded structural controls");return nullptr;}
+    {Error=TEXT("Rock requires the current metric profile, 1 to 256 units and finite bounded structural controls");return nullptr;}
     if(!L.BedDistribution.Validate(Error))return nullptr;
     auto Out=MakeShared<FCLCompiledRock>();Out->Layer=L;Out->Radius=R;Out->Datum=Max;Out->Basement=FMath::Max(0.,Min-L.CrustDepthRadiusFraction*R);Out->Tectonics=MoveTemp(T);Out->Crust=MoveTemp(Crust);
     TSet<FGuid> Ids;
@@ -58,13 +63,27 @@ TSharedPtr<const FCLCompiledRock> FCLCompiledRock::Compile(const FCLRockLayer& I
         const int32 Index=Surfaces?Surfaces->Find(U.SurfaceId,U.SurfaceRevision):INDEX_NONE;
         if(Index==INDEX_NONE){Error=TEXT("Rock unit requires a resolved native client surface: ")+U.SurfaceId.ToString();return nullptr;}Out->SurfaceIndices.Add(Index);
     }
+    Out->Namespace=FGuid(0x434c5231,uint32(Seed),uint32(L.Seed),L.AlgorithmVersion);
+    if(!Out->CompilePalette(Error))return nullptr;
     if(FCLCompileProgress::IsPreparing())
     {
         {FCLRockFolding F;const int32 Competent=L.Units.IndexOfByPredicate([&](const auto& U){return U.Id==L.FoldCompetentUnit;});if(Competent==INDEX_NONE){Error=TEXT("Folding requires an explicit competent unit from the accepted rock palette");return nullptr;}if(!FCLRockFolding::Resolve(3,L.FoldViscosityContrast,L.FoldShorteningStrain,L.FoldAmplitudeRadiusFraction*R,F,Error))return nullptr;}
         return Out;
     }
     FRandomStream Random(int32(uint32(Seed)^uint32(L.Seed)^0x434c5231U));Out->Phase=Random.FRand();
-    Out->Namespace=FGuid(0x434c5231,uint32(Seed),uint32(L.Seed),L.AlgorithmVersion);
+    const auto& Beds=Out->Beds;
+    const auto SelectBed=[&](int32 Previous)
+    {
+        if(Random.FRand()<L.InterbedFraction && Out->Interbed!=INDEX_NONE && Previous!=Out->Interbed)
+            return Out->Interbed;
+        const double Draw=Random.FRand();
+        if(Beds.Num()==1)return Beds[0];
+        // Retain the competent bed's relative weight as more primary units are added.
+        const double Share=1. / (1. + (Beds.Num()-1)*(.35/.65));
+        int32 Index=Draw<Share?0:1+FMath::Min(Beds.Num()-2,int32((Draw-Share)/(1.-Share)*(Beds.Num()-1)));
+        if(Beds[Index]==Previous)Index=(Index+1)%Beds.Num();
+        return Beds[Index];
+    };
     // Current metric deposition.
     {
         if((Max-Out->Basement+Max)/L.BedDistribution.MaximumMeters>MaximumMetricBeds)
@@ -82,10 +101,7 @@ TSharedPtr<const FCLCompiledRock> FCLCompiledRock::Compile(const FCLRockLayer& I
                 if(Out->MetricUnits.Num()>=MaximumMetricBeds)return false;
                 const double Thickness=FMath::Clamp(double(Curve.Eval(Random.FRand())),L.BedDistribution.MinimumMeters,L.BedDistribution.MaximumMeters);
                 const double End=FMath::Min(Top,Bottom+Thickness);
-                int32 Unit=Random.FRand()<L.InterbedFraction?2:Random.FRand()<.65?0:1;
-                // Adjacent beds should remain readable even with provisional art.
-                // This conditions lithology only, never the thickness draw.
-                if(Unit==Previous)Unit=Unit==2?(Random.FRand()<.65?0:1):1-Unit;
+                const int32 Unit=SelectBed(Previous);
                 Out->MetricUppers.Add(End);Out->MetricUnits.Add(uint8(Unit));Previous=Unit;Bottom=End;
             }
             return true;
@@ -108,10 +124,106 @@ TSharedPtr<const FCLCompiledRock> FCLCompiledRock::Compile(const FCLRockLayer& I
     }
     return Out;
 }
-FCLCompiledRock::FPoint FCLCompiledRock::Classify(const FVector3d& P)const
+bool FCLCompiledRock::CompilePalette(FString& Error)
 {
-    if(ProvinceBase)return ProvinceBase->Classify(ProvinceReferencePosition(P));
-    return ClassifyFinite(P);
+    const auto& Units=Layer.Units;
+    TMap<FName,int32> Names;
+    for(int32 I=0;I<Units.Num();++I)
+    {
+        if(Names.Contains(Units[I].Name)){Error=TEXT("Duplicate Rock material: ")+Units[I].Name.ToString();return false;}
+        Names.Add(Units[I].Name,I);
+        if(Units[I].Id==Layer.InterbedUnit)Interbed=I;
+    }
+    TSet<int32> Local;
+    for(const auto& Rule:Layer.Occurrences)
+    {
+        const int32* Index=Names.Find(Rule.Material);
+        if(!Index||Local.Contains(*Index)||!FMath::IsFinite(Rule.SpacingMeters)||Rule.SpacingMeters<1||
+            !FMath::IsFinite(Rule.ThicknessMeters)||Rule.ThicknessMeters<.1||Rule.ThicknessMeters>Rule.SpacingMeters||
+            uint8(Rule.Form)>uint8(ECLRockOccurrence::Surface))
+        {
+            Error=TEXT("Invalid or repeated Rock occurrence: ")+Rule.Material.ToString();
+            return false;
+        }
+        Local.Add(*Index);
+    }
+    BasementUnit=Units.IndexOfByPredicate([&](const auto& U){return U.Id==Layer.FoldCompetentUnit;});
+    if(BasementUnit==INDEX_NONE||BasementUnit==Interbed||Local.Contains(BasementUnit)||Local.Contains(Interbed))
+    {
+        Error=TEXT("The competent bed and optional interbed must be distinct host materials");
+        return false;
+    }
+    for(int32 I=0;I<Units.Num();++I)
+        if(!Local.Contains(I)&&I!=Interbed&&I!=BasementUnit)Beds.Add(I);
+    Beds.Sort([&](int32 A,int32 B){return Units[A].Id<Units[B].Id;});
+    Beds.Insert(BasementUnit,0);
+    if(Local.IsEmpty())return true;
+
+    LocalByHost.SetNum(Units.Num());
+    for(const auto& Rule:Layer.Occurrences)
+    {
+        const int32 Index=Names.FindChecked(Rule.Material);
+        if(!Rule.Host.IsNone()&&(!Names.Contains(Rule.Host)||Local.Contains(Names.FindChecked(Rule.Host))))
+        {
+            Error=TEXT("Unknown or non-bed Rock host: ")+Rule.Host.ToString();
+            return false;
+        }
+        const FGuid Key=FGuid::Combine(Namespace,Units[Index].Id);
+        FRandomStream Stream(int32(GetTypeHash(Key)));
+        const FVector Offset=Stream.VRand()*103.;
+        bSurfaceUnits|=Rule.Form==ECLRockOccurrence::Surface;
+        for(int32 I=0;I<Units.Num();++I)
+            if(!Local.Contains(I)&&(Rule.Host.IsNone()||Units[I].Name==Rule.Host))
+                LocalByHost[I].Add({Index,Offset,Rule.Form,Rule.SpacingMeters,Rule.ThicknessMeters});
+    }
+    for(auto& Rules:LocalByHost)
+        Rules.Sort([&](const FLocalUnit& A,const FLocalUnit& B)
+        {
+            if(A.Form!=B.Form)return uint8(A.Form)>uint8(B.Form);
+            return Units[A.Unit].Id<Units[B.Unit].Id;
+        });
+    return true;
+}
+
+void FCLCompiledRock::ResolveLocal(FPoint& Point,const FVector3d& Position,double ExteriorDepth) const
+{
+    // Only the primary bed's compiled candidates are visited. No random stream per sample.
+    for(const FLocalUnit& Rule:LocalByHost[Point.Unit])
+    {
+        const bool Surface=Rule.Form==ECLRockOccurrence::Surface;
+        if(Surface&&(ExteriorDepth<0||ExteriorDepth>=Rule.Thickness))continue;
+        const FVector Q=Position/Rule.Spacing+Rule.Offset;
+        const double Noise=FMath::PerlinNoise3D(Q);
+        const double Ratio=Rule.Thickness/Rule.Spacing;
+        bool Hit=false;
+        switch(Rule.Form)
+        {
+        case ECLRockOccurrence::Surface:
+            Hit=Noise>.18+.32*ExteriorDepth/Rule.Thickness;
+            break;
+        case ECLRockOccurrence::Lens:
+            Hit=Noise>.32&&FMath::Abs(FMath::PerlinNoise3D(Q+Position.GetSafeNormal()*3.))<Ratio;
+            break;
+        case ECLRockOccurrence::Vein:
+            Hit=FMath::Abs(Noise)<.5*Ratio&&FMath::PerlinNoise3D(Q*.5+Rule.Offset)>.22;
+            break;
+        case ECLRockOccurrence::Pocket:
+            Hit=Noise>.48-.5*Ratio;
+            break;
+        }
+        if(!Hit)continue;
+        Point.Unit=Point.Other=Rule.Unit;
+        Point.Alpha=1.;
+        return;
+    }
+}
+
+FCLCompiledRock::FPoint FCLCompiledRock::Classify(const FVector3d& P,double ExteriorDepth)const
+{
+    if(ProvinceBase)return ProvinceBase->Classify(ProvinceReferencePosition(P),ExteriorDepth);
+    FPoint Point=ClassifyFinite(P);
+    if(!Layer.Occurrences.IsEmpty())ResolveLocal(Point,P,ExteriorDepth);
+    return Point;
 }
 TSharedPtr<const FCLCompiledRock> FCLCompiledRock::WithProvinceDeformation(TSharedPtr<const FCLCompiledRegionGeneration> P)const
 {auto Out=MakeShared<FCLCompiledRock>(*this);if(P&&P->bHasDirectionalDeformation)Out->ProvinceBase=MakeShared<FCLCompiledRock>(*this);Out->Province=MoveTemp(P);return Out;}
@@ -157,7 +269,7 @@ FCLRockColumn FCLCompiledRock::SampleColumn(const FVector3d& Direction) const
 }
 FCLCompiledRock::FPoint FCLCompiledRock::ClassifyFinite(const FVector3d& P) const
 {
-    FPoint Out;Out.Bed=-1;
+    FPoint Out;Out.Bed=-1;Out.Unit=Out.Other=BasementUnit;
     if(GetBedCount()==0)return Out;
     const double Distance=P.Length();if(Distance<1.e-6)return Out;
     bool Young=false;double Coordinate=0;
@@ -187,7 +299,7 @@ FCLRockSample FCLCompiledRock::Sample(const FVector3d& P)const
     return SampleMaterial(P, nullptr);
 }
 
-FCLRockSample FCLCompiledRock::SampleMaterial(const FVector3d& P, FCLSurfaceWeights* Surfaces) const
+FCLRockSample FCLCompiledRock::SampleMaterial(const FVector3d& P, FCLSurfaceWeights* Surfaces,double ExteriorDepth) const
 {
     FCLRockSample S;
     if (P.ContainsNaN() || !FMath::IsFinite(P.SizeSquared()) || P.Length() > Radius)
@@ -200,7 +312,7 @@ FCLRockSample FCLCompiledRock::SampleMaterial(const FVector3d& P, FCLSurfaceWeig
         }
         return S;
     }
-    const FPoint C = Classify(P);
+    const FPoint C = Classify(P,ExteriorDepth);
     if (Surfaces)
     {
         WriteSurfaces(C, *Surfaces);
@@ -233,7 +345,7 @@ void FCLCompiledRock::WriteSurfaces(const FPoint& Point, FCLSurfaceWeights& Surf
 
 bool FCLCompiledRock::TryStableSurfaces(const FVector3d& P,double Deformation,double BasementRadius,double Tolerance,FCLSurfaceWeights& W)const
 {
-    if(ProvinceBase)return false; // Curved shear contacts require exact mapped classification.
+    if(ProvinceBase||!Layer.Occurrences.IsEmpty())return false; // Curved shear contacts require exact mapped classification.
     if(GetBedCount()==0)return false;
     const double Distance=P.Length();if(Distance<1.e-6)return false;
     // The compiler's directional input tolerance is expanded before testing
@@ -247,7 +359,7 @@ bool FCLCompiledRock::TryStableSurfaces(const FVector3d& P,double Deformation,do
     if(Deformation<-Guard&&Distance>Floor+Guard)Young=true;
     else if(!(Deformation>Guard||Distance<Floor-Guard))return false;
     const double Coordinate=Young?Distance:Distance-Deformation;
-    int32 Unit=0;
+    int32 Unit=BasementUnit;
     if(!Young&&Coordinate<BasementRadius-BasementGuard){}
     else
     {
@@ -268,10 +380,10 @@ bool FCLCompiledRock::TryStableSurfaces(const FVector3d& P,double Deformation,do
 }
 
 bool FCLCompiledRock::HasCarbonateSequence()const
-{return Layer.Units.Num()==3&&!Layer.Units.ContainsByPredicate([](const auto& U){return U.Lithology!=ECLRockLithology::Carbonate;});}
+{return !Layer.Units.IsEmpty()&&!Layer.Units.ContainsByPredicate([](const auto& U){return U.Lithology!=ECLRockLithology::Carbonate;});}
 bool FCLCompiledRock::HasKarstHosts()const
 {return HasCarbonateSequence()&&!Layer.Units.ContainsByPredicate([](const auto& U){return U.DissolutionPotential<=0;});}
 bool FCLCompiledRock::HasFractureHosts()const
-{return Layer.Units.Num()==3&&Layer.Units.ContainsByPredicate([](const auto& U){return U.Lithology==ECLRockLithology::Ice;})==false&&Layer.Units.ContainsByPredicate([](const auto& U){return U.Lithology==ECLRockLithology::Unknown||U.FracturePotential<=0;})==false;}
+{return !Layer.Units.IsEmpty()&&Layer.Units.ContainsByPredicate([](const auto& U){return U.Lithology==ECLRockLithology::Ice;})==false&&Layer.Units.ContainsByPredicate([](const auto& U){return U.Lithology==ECLRockLithology::Unknown||U.FracturePotential<=0;})==false;}
 double FCLCompiledRock::FracturePotential()const
 {double V=1;for(const auto& U:Layer.Units)V=FMath::Min(V,U.FracturePotential);return V;}

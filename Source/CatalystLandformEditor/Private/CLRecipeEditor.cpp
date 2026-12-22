@@ -641,6 +641,80 @@ public:
     }
 };
 
+// Explicit authoring preset. Only the resolved Rock units and their rules enter the runtime recipe.
+static bool SetFirstPlanetRock(FCLRockLayer& Layer,const FCLCompiledSurfaceLibrary& Library,FString& Error)
+{
+    Layer.Units.Reset();
+    Layer.Occurrences.Reset();
+    auto Add=[&](uint32 Id,FName Name,ECLRockLithology Lithology,double Resistance,FName Art,
+        ECLRockOccurrence Form=ECLRockOccurrence::Lens,FName Host=NAME_None,double Spacing=0,double Thickness=0)
+    {
+        auto& Unit=Layer.Units.AddDefaulted_GetRef();
+        Unit.Id=FGuid(0x4650524B,1,0,Id);
+        Unit.Name=Name;
+        Unit.Lithology=Lithology;
+        Unit.MiningResistance=Resistance;
+        Unit.Erodibility=1.-Resistance;
+        Unit.SurfaceId=Art;
+        if(Spacing>0)
+        {
+            auto& Rule=Layer.Occurrences.AddDefaulted_GetRef();
+            Rule.Material=Name;
+            Rule.Host=Host;
+            Rule.Form=Form;
+            Rule.SpacingMeters=Spacing;
+            Rule.ThicknessMeters=Thickness;
+        }
+    };
+    Add(1, TEXT("Granite"), ECLRockLithology::Crystalline, 0.85, TEXT("StrongRock"));
+    Add(2, TEXT("Sandstone"), ECLRockLithology::Clastic, 0.48, TEXT("MixedRock"));
+    Add(3, TEXT("Limestone"), ECLRockLithology::Carbonate, 0.52, TEXT("MixedRock"));
+    Add(4, TEXT("Slate"), ECLRockLithology::Metamorphic, 0.39, TEXT("WeakRock"));
+    Add(5, TEXT("Marble"), ECLRockLithology::Metamorphic, 0.68, TEXT("MixedRock"));
+    Add(6, TEXT("Quartzite"), ECLRockLithology::Metamorphic, 0.88, TEXT("StrongRock"));
+    Add(7, TEXT("Basalt"), ECLRockLithology::MaficVolcanic, 0.79, TEXT("StrongRock"));
+    Add(8, TEXT("Loam"), ECLRockLithology::Clastic, 0.1, TEXT("Soil"), ECLRockOccurrence::Surface, NAME_None, 65, 2);
+    Add(9, TEXT("RiverSand"), ECLRockLithology::Clastic, 0.12, TEXT("Alluvium"), ECLRockOccurrence::Surface, TEXT("Sandstone"), 60, 2);
+    Add(10, TEXT("RiverGravel"), ECLRockLithology::Clastic, 0.18, TEXT("Scree"), ECLRockOccurrence::Surface, NAME_None, 42, 2);
+    Add(11, TEXT("PottersClay"), ECLRockLithology::Clastic, 0.19, TEXT("Soil"), ECLRockOccurrence::Surface, TEXT("Limestone"), 35, 3);
+    Add(12, TEXT("Flint"), ECLRockLithology::Crystalline, 0.65, TEXT("StrongRock"), ECLRockOccurrence::Pocket, TEXT("Limestone"), 15, 2);
+    Add(13, TEXT("FireClay"), ECLRockLithology::Clastic, 0.24, TEXT("Soil"), ECLRockOccurrence::Lens, TEXT("Sandstone"), 22, 4);
+    Add(14, TEXT("QuartzSand"), ECLRockLithology::Clastic, 0.14, TEXT("Alluvium"), ECLRockOccurrence::Surface, TEXT("Quartzite"), 70, 2);
+    Add(15, TEXT("Quartz"), ECLRockLithology::Crystalline, 0.75, TEXT("StrongRock"), ECLRockOccurrence::Vein, TEXT("Granite"), 36, 4);
+    Add(16, TEXT("Cassiterite"), ECLRockLithology::Crystalline, 0.62, TEXT("MixedRock"), ECLRockOccurrence::Pocket, TEXT("Granite"), 32, 3);
+    Add(17, TEXT("Garnet"), ECLRockLithology::Metamorphic, 0.8, TEXT("StrongRock"), ECLRockOccurrence::Pocket, TEXT("Marble"), 22, 3);
+    Add(18, TEXT("Graphite"), ECLRockLithology::Metamorphic, 0.32, TEXT("WeakRock"), ECLRockOccurrence::Lens, TEXT("Slate"), 24, 4);
+    Add(19, TEXT("Pumice"), ECLRockLithology::SilicicVolcanic, 0.21, TEXT("Scree"), ECLRockOccurrence::Surface, TEXT("Basalt"), 45, 3);
+    Add(20, TEXT("NativeCopper"), ECLRockLithology::Crystalline, 0.53, TEXT("MixedRock"), ECLRockOccurrence::Vein, TEXT("Basalt"), 24, 3);
+    Add(21, TEXT("Lodestone"), ECLRockLithology::Crystalline, 0.62, TEXT("StrongRock"), ECLRockOccurrence::Pocket, TEXT("Basalt"), 32, 3);
+    Add(22, TEXT("Hematite"), ECLRockLithology::Clastic, 0.6, TEXT("MixedRock"), ECLRockOccurrence::Lens, TEXT("Sandstone"), 25, 6);
+    Add(23, TEXT("Ochre"), ECLRockLithology::Clastic, 0.18, TEXT("Soil"), ECLRockOccurrence::Surface, TEXT("Sandstone"), 30, 1);
+    Add(24, TEXT("Malachite"), ECLRockLithology::Carbonate, 0.48, TEXT("MixedRock"), ECLRockOccurrence::Lens, TEXT("Limestone"), 27, 4);
+    Add(25, TEXT("Pyrolusite"), ECLRockLithology::Clastic, 0.56, TEXT("MixedRock"), ECLRockOccurrence::Lens, TEXT("Slate"), 30, 3);
+    Add(26, TEXT("Halite"), ECLRockLithology::Evaporite, 0.2, TEXT("WeakRock"), ECLRockOccurrence::Lens, TEXT("Limestone"), 42, 6);
+    Add(27, TEXT("Borax"), ECLRockLithology::Evaporite, 0.19, TEXT("WeakRock"), ECLRockOccurrence::Lens, TEXT("Limestone"), 32, 3);
+    Add(28, TEXT("Bauxite"), ECLRockLithology::Clastic, 0.38, TEXT("MixedRock"), ECLRockOccurrence::Surface, TEXT("Granite"), 80, 5);
+    Add(29, TEXT("Chromite"), ECLRockLithology::Crystalline, 0.74, TEXT("StrongRock"), ECLRockOccurrence::Lens, TEXT("Basalt"), 38, 5);
+    Add(30, TEXT("Pentlandite"), ECLRockLithology::Crystalline, 0.63, TEXT("MixedRock"), ECLRockOccurrence::Lens, TEXT("Basalt"), 34, 4);
+    Add(31, TEXT("Sphalerite"), ECLRockLithology::Crystalline, 0.55, TEXT("MixedRock"), ECLRockOccurrence::Vein, TEXT("Limestone"), 34, 3);
+    Add(32, TEXT("Fluorite"), ECLRockLithology::Crystalline, 0.43, TEXT("MixedRock"), ECLRockOccurrence::Vein, TEXT("Granite"), 30, 3);
+    Add(33, TEXT("Apatite"), ECLRockLithology::Crystalline, 0.54, TEXT("MixedRock"), ECLRockOccurrence::Lens, TEXT("Limestone"), 38, 4);
+    Add(34, TEXT("Spodumene"), ECLRockLithology::Crystalline, 0.7, TEXT("StrongRock"), ECLRockOccurrence::Vein, TEXT("Granite"), 55, 4);
+    Layer.FoldCompetentUnit=Layer.Units[0].Id; // Granite
+    Layer.InterbedUnit=Layer.Units[3].Id; // Slate
+    for(auto& Unit:Layer.Units)
+    {
+        const int32 Index=Library.Ids.IndexOfByKey(Unit.SurfaceId);
+        if(Index==INDEX_NONE)
+        {
+            Error=TEXT("Missing Rock preview material: ")+Unit.SurfaceId.ToString();
+            return false;
+        }
+        Unit.SurfaceRevision=Library.Revisions[Index];
+    }
+    return true;
+}
+
 class FCLRecipeToolkit : public FCFModelEditorToolkit
 {
 #if WITH_DEV_AUTOMATION_TESTS
@@ -652,6 +726,7 @@ class FCLRecipeToolkit : public FCFModelEditorToolkit
     friend class FCLTectonicAdvancedTest;
     friend class FCLRockDesignerTest;
     friend class FCLRockMaterialEditorTest;
+    friend class FCLFirstPlanetRockTest;
     friend class FCLDepositRenderedTest;
     friend class FCLSurfaceDesignerTest;
     friend class FCLWatershedDesignerTest;
@@ -738,7 +813,7 @@ class FCLRecipeToolkit : public FCFModelEditorToolkit
     IDetailCategoryBuilder* RockAdvanced=nullptr;
     TArray<TSharedPtr<IPropertyHandle>> ContinentalAdvancedProperties;
     TSharedPtr<SButton> ContinentalVariation,TectonicVariation;
-    TSharedPtr<SButton> RockMaterialsButton;
+    TSharedPtr<SButton> RockMaterialsButton,FirstPlanetMaterialsButton;
     TSharedPtr<FStructOnScope> ContinentalDraft;
     TSharedPtr<SSlider> ContinentalSlider;
     TArray<TSharedPtr<IDetailsView>> PlanetInspectors;
@@ -1427,8 +1502,20 @@ public:
     {
         InspectorRow(Category,TEXT("Materials"),SAssignNew(RockMaterialsButton,SButton).Text(FText::FromString(TEXT("Use rock materials")))
             .IsEnabled_Lambda([this]{return LayeredRecipe().Rock.bEnabled&&!bRockDragging;})
-            .ToolTipText(FText::FromString(TEXT("Bind the three units to solid-rock materials. Geological identity, beds and mining properties are preserved. Individual bindings remain editable below.")))
+            .ToolTipText(FText::FromString(TEXT("Bind bedrock artwork by structural role. Geological identity, beds and mining properties are preserved. Individual bindings remain editable below.")))
             .OnClicked_Lambda([this]{BindRockMaterials();return FReply::Handled();}));
+        InspectorRow(Category,TEXT("Rock palette"),SAssignNew(FirstPlanetMaterialsButton,SButton).Text(FText::FromString(TEXT("Use FirstPlanet materials")))
+            .IsEnabled_Lambda([this]{return LayeredRecipe().Rock.bEnabled&&!bRockDragging;})
+            .ToolTipText(FText::FromString(TEXT("Replace Rock units and occurrence rules with 34 FirstPlanet materials. Keep the current seed and bed settings.")))
+            .OnClicked_Lambda([this]
+            {
+                FString Error;
+                const auto Library=FCLCompiledSurfaceLibrary::Resolve(Error);
+                auto Layer=LayeredRecipe().Rock;
+                if(Library&&SetFirstPlanetRock(Layer,*Library,Error))CommitRock(MoveTemp(Layer));
+                else InspectorError=Error;
+                return FReply::Handled();
+            }));
         RockDraft=MakeShared<FStructOnScope>(FCLRockLayer::StaticStruct());*reinterpret_cast<FCLRockLayer*>(RockDraft->GetStructMemory())=LayeredRecipe().Rock;
         AddLayerAdvanced(Category,RockDraft.ToSharedRef(),{TEXT("AlgorithmVersion"),TEXT("bEnabled"),TEXT("Character"),TEXT("BedDistribution")},
             TAttribute<bool>::CreateLambda([this]{return LayeredRecipe().Rock.bEnabled&&!bRockDragging;}),RockAdvancedProperties,false);
@@ -2542,6 +2629,109 @@ bool FCLRockDesignerTest::RunTest(const FString&)
 }
 }
 namespace {
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCLFirstPlanetRockTest,"Catalyst.Landform.Rock.FirstPlanetPalette",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FCLFirstPlanetRockTest::RunTest(const FString&)
+{
+    FString Error,Path;
+    TStrongObjectPtr<UCLPlanetRecipeAsset> A(NewObject<UCLPlanetRecipeAsset>(
+        CreatePackage(*(TEXT("/Temp/RockPalette_")+FGuid::NewGuid().ToString(EGuidFormats::Digits))),NAME_None,RF_Transactional));
+    if(FParse::Value(FCommandLine::Get(),TEXT("CLRockTestPlanet="),Path))
+    {
+        auto* Source=LoadObject<UCLPlanetRecipeAsset>(nullptr,*Path);
+        if(!TestNotNull(TEXT("Saved planet for read-only review"),Source))return false;
+        A->Recipe=Source->Recipe;
+    }
+    else
+    {
+        A->Recipe=FCLPlanetCompiler::ContinentalBase();
+        A->Recipe.UseGuidedGeology();
+        A->Recipe.SchemaVersion=23;
+        A->Recipe.Rock.bEnabled=true;
+    }
+    const auto Original=A->Recipe;
+    A->GetOutermost()->SetDirtyFlag(false);
+    auto Editor=MakeShared<FCLRecipeToolkit>();
+    Editor->Open(A.Get(),EToolkitMode::Standalone,nullptr);
+    Editor->AwaitEvaluationForTesting();
+    Editor->FirstPlanetMaterialsButton->SimulateClick();
+    const auto Selected=A->Recipe;
+    GEditor->UndoTransaction();
+    TestTrue(TEXT("Undo restores original planet"),FCLPlanetRecipe::StaticStruct()->CompareScriptStruct(&Original,&A->Recipe,0));
+    GEditor->RedoTransaction();
+    TestTrue(TEXT("Redo restores palette"),FCLPlanetRecipe::StaticStruct()->CompareScriptStruct(&Selected,&A->Recipe,0));
+    A->GetOutermost()->SetDirtyFlag(false);
+    Editor->CloseWindow(EAssetEditorCloseReason::AssetEditorHostClosed);
+    if(!TestEqual(TEXT("Local materials"),Selected.Rock.Units.Num(),34)||
+       !TestEqual(TEXT("Host-bound or surface rules"),Selected.Rock.Occurrences.Num(),27))return false;
+    auto WithoutPalette=Selected;
+    WithoutPalette.Rock=Original.Rock;
+    WithoutPalette.SchemaVersion=Original.SchemaVersion;
+    TestTrue(TEXT("Other planet controls unchanged"),FCLPlanetRecipe::StaticStruct()->CompareScriptStruct(&WithoutPalette,&Original,0));
+
+    FString Json;
+    TStrongObjectPtr<UCLPlanetRecipeAsset> Reloaded(NewObject<UCLPlanetRecipeAsset>());
+    if(!A->ExportJsonString(Json,Error)||!Reloaded->ImportRecipeJson(Json,Error)){AddError(Error);return false;}
+    TestTrue(TEXT("Rock palette and rules round-trip"),FCLRockLayer::StaticStruct()->CompareScriptStruct(
+        &Selected.Rock,&Reloaded->Recipe.Rock,0));
+    auto Plan=FCLPlanetCompiler::Compile(Reloaded->Recipe,Error);
+    auto Scene=Plan?FCLScene::FromPlanet(Plan,Error):nullptr;
+    if(!Scene||!Plan->Rock){AddError(Error);return false;}
+    auto Reordered=Selected.Rock;
+    Reordered.Units.Swap(0,33);
+    Reordered.Occurrences.Swap(0,26);
+    const auto Library=FCLCompiledSurfaceLibrary::Resolve(Error);
+    auto Compile=[&](const FCLRockLayer& Layer)
+    {
+        return FCLCompiledRock::Compile(Layer,1729,2000,1600,1900,Library.Get(),nullptr,Error);
+    };
+    const auto Left=Compile(Selected.Rock),Right=Compile(Reordered);
+    if(!Left||!Right){AddError(Error);return false;}
+    if(!TestEqual(TEXT("Bed count"),Left->GetBedCount(),Right->GetBedCount()))return false;
+    for(int32 I=0;I<Left->GetBedCount();++I)
+    {
+        const auto X=Left->GetBed(I),Y=Right->GetBed(I);
+        const auto& U=Selected.Rock.Units[X.Unit];
+        if(X.UpperMeters!=Y.UpperMeters||U.Id!=Reordered.Units[Y.Unit].Id||
+            Selected.Rock.Occurrences.ContainsByPredicate([&](const auto& Rule){return Rule.Material==U.Name;}))
+        {AddError(TEXT("Local materials cannot become global beds or reorder contacts"));return false;}
+    }
+    TSet<FName> Observed;
+    constexpr int32 Count=65536;
+    for(int32 Start=0;Start<Count;Start+=512)
+    {
+        TArray<FVector> Points;
+        for(int32 I=Start;I<Start+512;++I)
+        {
+            const double Z=1.-2.*(I+.5)/Count,Angle=I*2.399963229728653,R=FMath::Sqrt(1.-Z*Z);
+            Points.Add(FVector(R*FMath::Cos(Angle),R*FMath::Sin(Angle),Z));
+        }
+        TArray<double> Heights;
+        Plan->SampleExteriorHeightsMeters(Points,Heights);
+        for(int32 J=0;J<Points.Num();++J)
+        {
+            const FVector Probe=Points[J]*(1650.+J*.4);
+            const auto X=Left->Sample(Probe),Y=Right->Sample(Probe);
+            if(X.UnitId!=Y.UnitId||X.StratumId!=Y.StratumId){AddError(TEXT("Order changed sample"));return false;}
+            Points[J]*=Plan->RadiusMeters+Heights[J]-(J%2?.25:5.+J%30);
+        }
+        TArray<FCLRockSample> Samples;
+        if(!Scene->SampleGeology({Points},Samples,Error)){AddError(Error);return false;}
+        TArray<FCLMaterialSample> Materials;
+        if(!Scene->SampleMaterials({Points},Materials,Error)){AddError(Error);return false;}
+        for(int32 J=0;J<Samples.Num();++J)
+        {
+            const auto& Sample=Samples[J];
+            if(!Sample.bValid)continue;
+            if(Sample.UnitId!=Materials[J].Substrate.UnitId){AddError(TEXT("Scene and Rock disagree"));return false;}
+            Observed.Add(Sample.Name);
+        }
+    }
+    for(const auto& U:Selected.Rock.Units)TestTrue(*FString::Printf(TEXT("Sampled %s"),*U.Name.ToString()),Observed.Contains(U.Name));
+    AddInfo(FString::Printf(TEXT("Rock palette survey: %d materials in %d substrate samples"),Observed.Num(),Count));
+    Reordered.Occurrences[0].Host=TEXT("MissingHost");
+    TestFalse(TEXT("Invalid host rejected"),Compile(Reordered).IsValid());
+    return true;
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCLRockMaterialEditorTest,"Catalyst.Landform.Rock.PlanetMaterialBindingsAndUndo",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
 bool FCLRockMaterialEditorTest::RunTest(const FString&)
 {

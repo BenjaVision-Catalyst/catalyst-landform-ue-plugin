@@ -148,11 +148,26 @@ bool FCLScene::SampleCaveVoid(const FCLSceneQuery& Query,TArray<FCLSceneShapeSam
     return true;
 }
 
+// Loose Rock material is anchored to the generated exterior, never a live cut.
+static TArray<double> RockDepths(const FCLCompiledPlanetRecipe& Plan,TConstArrayView<FVector> Positions)
+{
+    TArray<FVector> Directions;
+    Directions.Reserve(Positions.Num());
+    for(const FVector& P:Positions)Directions.Add(IsFinitePosition(P)&&!P.IsNearlyZero()?P.GetSafeNormal():FVector::UpVector);
+    TArray<double> Depths;
+    Plan.SampleExteriorHeightsMeters(Directions,Depths);
+    for(int32 I=0;I<Depths.Num();++I)Depths[I]+=Plan.RadiusMeters-Positions[I].Length();
+    return Depths;
+}
+
 bool FCLScene::SampleGeology(const FCLSceneQuery& Query,TArray<FCLRockSample>& Out,FString& Error)const
 {
     Out.Reset();if(!ValidateQuery(Query,Error))return false;Out.SetNum(Query.PositionsMeters.Num());
     if(!RadialPlan->Rock)return true;
-    for(int32 I=0;I<Out.Num();++I)Out[I]=RadialPlan->Rock->Sample(RadialPlan->RockPositionMeters(Query.PositionsMeters[I]));
+    TArray<double> Depths;
+    if(RadialPlan->Rock->bSurfaceUnits)Depths=RockDepths(*RadialPlan,Query.PositionsMeters);
+    for(int32 I=0;I<Out.Num();++I)Out[I]=RadialPlan->Rock->SampleMaterial(
+        RadialPlan->RockPositionMeters(Query.PositionsMeters[I]),nullptr,Depths.IsEmpty()?-1.:Depths[I]);
     return true;
 }
 
@@ -235,6 +250,8 @@ bool FCLScene::SampleMaterials(const FCLSceneQuery& Query,TArray<FCLMaterialSamp
 {
     Out.Reset();if(!ValidateQuery(Query,Error))return false;Out.SetNum(Query.PositionsMeters.Num());
     TArray<FCLSceneSurfaceSample> Base;
+    TArray<double> Depths;
+    if(RadialPlan->Rock&&RadialPlan->Rock->bSurfaceUnits)Depths=RockDepths(*RadialPlan,Query.PositionsMeters);
     const bool bUseBaseSurfaces = SurfaceTypes && !RadialPlan->Rock;
     if(bUseBaseSurfaces&&!SampleBaseSurfaces(Query,Base,Error)){Out.Reset();return false;}
     for(int32 I=0;I<Out.Num();++I)
@@ -248,10 +265,10 @@ bool FCLScene::SampleMaterials(const FCLSceneQuery& Query,TArray<FCLMaterialSamp
         {
             // Resolve the bed once for both rendering and physical properties.
             // Keep prepared cave surfaces when available.
-            const bool bPrepared = SurfaceTypes && RadialPlan->Caves && RadialPlan->Caves->Spatial
+            const bool bPrepared = Depths.IsEmpty() && SurfaceTypes && RadialPlan->Caves && RadialPlan->Caves->Spatial
                 && RadialPlan->Caves->Spatial->TryPreparedSurfaces(P, S.Surfaces);
             S.Substrate = RadialPlan->Rock->SampleMaterial(RadialPlan->RockPositionMeters(P),
-                SurfaceTypes && !bPrepared ? &S.Surfaces : nullptr);
+                SurfaceTypes && !bPrepared ? &S.Surfaces : nullptr,Depths.IsEmpty()?-1.:Depths[I]);
             S.Material = S.Substrate;
             if(S.Substrate.bValid)S.Properties=FLinearColor(S.Substrate.MiningResistance,S.Substrate.Erodibility,1,0);
         }
