@@ -3,6 +3,7 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
 #include "Async/ParallelFor.h"
+#include "Serialization/JsonSerializer.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCLFirstPlanetAccessTest,"Catalyst.Landform.Rock.FirstPlanetAccess",
@@ -20,7 +21,24 @@ bool FCLFirstPlanetAccessTest::RunTest(const FString&)
     const auto& Recipe=Asset->Recipe;
     for(FName Reserved:{FName("Scheelite"),FName("Rutile"),FName("Bastnaesite")})
         TestFalse(TEXT("Offworld unit"),Recipe.Rock.Units.ContainsByPredicate([&](const auto& U){return U.Name==Reserved;}));
-    if(!TestEqual(TEXT("Mineable units"),Recipe.Rock.Units.Num(),34))return false;
+    FString Data;
+    TArray<TSharedPtr<FJsonValue>> Rows;
+    if(!FFileHelper::LoadFileToString(Data,*(FPaths::ProjectConfigDir()/TEXT("Materials.json")))||
+       !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Data),Rows)||Rows.IsEmpty())
+    {
+        AddError(TEXT("Missing project material catalogue"));
+        return false;
+    }
+    if(!TestEqual(TEXT("Mineable units"),Recipe.Rock.Units.Num(),Rows.Num()))return false;
+    for(const auto& Row:Rows)
+    {
+        FGuid Id;
+        const auto Fields=Row->AsObject();
+        if(!Fields||!FGuid::Parse(Fields->GetStringField(TEXT("Id")),Id))return false;
+        const FName Name(*Fields->GetStringField(TEXT("Name")));
+        TestTrue(*FString::Printf(TEXT("Saved unit %s"),*Name.ToString()),
+            Recipe.Rock.Units.ContainsByPredicate([&](const auto& U){return U.Name==Name&&U.Id==Id;}));
+    }
     for(const auto& Unit:Recipe.Rock.Units)
     {
         const auto* Rule=Recipe.Rock.Occurrences.FindByPredicate([&](const auto& R){return R.Material==Unit.Name;});
