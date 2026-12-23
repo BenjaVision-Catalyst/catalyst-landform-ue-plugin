@@ -314,11 +314,13 @@ struct FCLTerrainEditState
             const auto& Cell = Cells[CellIndex];
             auto* Entry = Receipt.Materials.FindByPredicate([&](const FCLRecoveredMaterial& M)
             {
-                return M.CellIndex == CellIndex && M.SurfaceId == Rock.SurfaceId && M.SurfaceRevision == Rock.SurfaceRevision;
+                return M.CellIndex == CellIndex && M.UnitId == Rock.UnitId && M.StratumId == Rock.StratumId
+                    && M.DepositId == Rock.DepositId;
             });
             if (!Entry)
             {
-                Entry = &Receipt.Materials.Add_GetRef({Rock.SurfaceId, Rock.SurfaceRevision, Cell.GetLocation(), 0., CellIndex});
+                Entry = &Receipt.Materials.Add_GetRef({Rock.SurfaceId, Rock.SurfaceRevision, Cell.GetLocation(), 0., CellIndex,
+                    Rock.UnitId, Rock.StratumId, Rock.DepositId});
             }
             const FVector Size = Cell.GetScale3D();
             const int32 Samples = Ends[CellIndex] - (CellIndex ? Ends[CellIndex - 1] : 0);

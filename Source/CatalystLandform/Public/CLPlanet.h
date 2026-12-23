@@ -15,6 +15,10 @@ struct FCLRecoveredMaterial
     FVector CellCenterMeters;
     double CubicMeters = 0.;
     int32 CellIndex = 0;
+    // Geology identifies recovered stock. Surface bindings are presentation only.
+    FGuid UnitId;
+    FGuid StratumId;
+    FGuid DepositId;
 };
 
 struct FCLTerrainRecovery
