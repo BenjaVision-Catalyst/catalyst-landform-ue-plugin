@@ -63,15 +63,6 @@ struct FCLEditRegion
     TWeakObjectPtr<UVoxelStampComponent> Component;
 };
 
-struct FCLRemoval
-{
-    FVector CenterMeters;
-    FVector SizeMeters;
-    FQuat Rotation;
-    double TimeSeconds;
-    TArray<FIntVector> Fragments;
-};
-
 FIntVector TileOf(const FIntVector& P)
 {
     return FIntVector(FMath::FloorToInt(double(P.X) / FRegionShape::Width),
@@ -106,7 +97,9 @@ double BoxDistance(const FVector& P, const FVector& Half)
 // into VPP, so readers of a previous state never observe writes to it.
 struct FCLTerrainEditState
 {
-    TArray<FCLRemoval> History;
+    int32 EditCount = 0;
+    TArray<FCLTerrainPage> Changes;
+    TMap<FIntVector4, int32> PageSlots;
     TMap<FIntVector, FCLEditRegion> Regions;
     TSet<FIntVector> Dirty;
     double Step = 0.;
@@ -142,6 +135,11 @@ struct FCLTerrainEditState
                 if (Value < Previous)
                 {
                     Previous = int16(Value);
+                    const int32 Index = FRegionShape::Index(I.X, I.Y, I.Z);
+                    const FIntVector4 Address(Key.X, Key.Y, Key.Z, Index / 1024);
+                    int32& Slot = PageSlots.FindOrAdd(Address, INDEX_NONE);
+                    if (Slot == INDEX_NONE) Slot = Changes.Add(FCLTerrainPage{Key, Address.W, {}});
+                    Changes[Slot].Samples.Add(Index % 1024, Value);
                     bChanged = true;
                 }
             });
@@ -430,9 +428,64 @@ bool ACLPlanet::PreviewTerrainRecovery(TConstArrayView<FTransform> Boxes, FCLTer
     return Edits.Measure(Cells, Frame, Native, *State, *GetSamplingRuntime(), Preview);
 }
 
+FString ACLPlanet::ExcavationLayout() const
+{
+    const FCLBodyFrame Frame = SamplingWindow.bEnabled ? SamplingWindow.Frame() : FCLBodyFrame{};
+    return FString::Printf(TEXT("CL1/33/1024/%.17g/%s/%s"), double(VoxelSize) / FRegionShape::Divisions,
+        *Frame.BodyToNativeCentimeters(FVector::ZeroVector).ToString(), *Frame.BodyFromLocal.ToString());
+}
+
+TConstArrayView<FCLTerrainPage> ACLPlanet::LastTerrainChange() const
+{
+    if (!TerrainEdits) return {};
+    return TerrainEdits->Changes;
+}
+
+bool ACLPlanet::RestoreTerrainPage(const FCLTerrainPage& Page)
+{
+    if (!IsInGameThread() || !GetWorld() || !GetWorld()->IsGameWorld() || !TerrainStamp || VoxelSize <= 0
+        || Page.Page < 0 || Page.Page > (FRegionShape::Count - 1) / 1024 || Page.Samples.IsEmpty()
+        || (TerrainEdits && TerrainEdits->EditCount)) return false;
+    for (const auto& Pair : Page.Samples)
+        if (Pair.Key < 0 || Pair.Key >= 1024 || Page.Page * 1024 + Pair.Key >= FRegionShape::Count
+            || Pair.Value < MIN_int16 || Pair.Value > 512) return false;
+    if (!TerrainEdits) TerrainEdits = MakeShared<FCLTerrainEditState>();
+    auto& Edits = *TerrainEdits;
+    Edits.Step = double(VoxelSize) / FRegionShape::Divisions;
+    auto& Shape = Edits.Regions.FindOrAdd(Page.Region).Shape;
+    Shape.Step = Edits.Step;
+    if (Shape.Field.IsEmpty()) Shape.Field.Init(MAX_int16, FRegionShape::Count);
+    for (const auto& Pair : Page.Samples)
+    {
+        int16& Slot = Shape.Field[Page.Page * 1024 + Pair.Key];
+        if (Slot != MAX_int16) return false;
+        Slot = int16(Pair.Value);
+    }
+    Edits.Dirty.Add(Page.Region);
+    return true;
+}
+
+bool ACLPlanet::FinishTerrainRestore(int32 Count)
+{
+    if (!IsInGameThread() || Count <= 0 || !TerrainEdits || TerrainEdits->EditCount
+        || TerrainEdits->Dirty.IsEmpty() || !IsVoxelWorldReady()) return false;
+    TerrainEdits->EditCount = Count;
+    TerrainEdits->Publish(*this);
+    if (PendingTerrainEdits++ == 0)
+    {
+        bRestoreTerrainWaitForPCG = bWaitForPCG;
+        bWaitForPCG = false;
+    }
+    OnNextStateRendered(FSimpleDelegate::CreateWeakLambda(this, [this]
+    {
+        if (--PendingTerrainEdits == 0) bWaitForPCG = bRestoreTerrainWaitForPCG;
+    }));
+    return true;
+}
+
 int32 ACLPlanet::GetTerrainEditCount() const
 {
-    return TerrainEdits ? TerrainEdits->History.Num() : 0;
+    return TerrainEdits ? TerrainEdits->EditCount : 0;
 }
 
 int32 ACLPlanet::GetExcavationRegionCount() const
@@ -472,7 +525,9 @@ bool ACLPlanet::RemoveTerrainBox(const FVector& CenterMeters, const FVector& Siz
     auto& Edits = *TerrainEdits;
     if (Edits.Step && Edits.Step != Step) return false;
     Edits.Step = Step;
-    FCLRemoval Edit{CenterMeters, SizeMeters, Rotation, GetWorld()->GetTimeSeconds(), {}};
+    TArray<FIntVector> Fragments;
+    Edits.Changes.Reset();
+    Edits.PageSlots.Reset();
     FCLTerrainRecovery Measured;
     if (Recovery)
     {
@@ -487,13 +542,13 @@ bool ACLPlanet::RemoveTerrainBox(const FVector& CenterMeters, const FVector& Siz
         }
         if (!Edits.Measure(Cells, Frame, Native, *State, *GetSamplingRuntime(), Measured)) return false;
     }
-    Edits.Apply(Center, SizeMeters * 50. + FVector(Step), Orientation, Native, *State, Edit.Fragments);
+    Edits.Apply(Center, SizeMeters * 50. + FVector(Step), Orientation, Native, *State, Fragments);
     if (Edits.Dirty.IsEmpty()) return true;
-    Edits.History.Add(MoveTemp(Edit));
+    ++Edits.EditCount;
     Edits.Publish(*this);
     if (Recovery)
     {
-        Measured.EditIndex = Edits.History.Num();
+        Measured.EditIndex = Edits.EditCount;
         *Recovery = MoveTemp(Measured);
     }
     // Publication normally waits for every generating PCG component in the world.

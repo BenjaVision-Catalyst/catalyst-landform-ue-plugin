@@ -27,6 +27,15 @@ struct FCLTerrainRecovery
     TArray<FCLRecoveredMaterial> Materials;
 };
 
+// Signed distances in native excavation coordinates. Only cells changed by the
+// latest accepted subtraction are retained. A page uses 1024 linear field slots.
+struct FCLTerrainPage
+{
+    FIntVector Region;
+    int32 Page = 0;
+    TMap<int32, int32> Samples;
+};
+
 class FCLGroundSurfaceSampler;
 struct FCLTerrainEditState;
 class UVoxelStampComponent;
@@ -63,6 +72,10 @@ public:
     /** World-space boxes use half extents in cm. Read-only, never returns an edit index. */
     bool PreviewTerrainRecovery(TConstArrayView<FTransform> Boxes, FCLTerrainRecovery& Preview) const;
     int32 GetTerrainEditCount() const;
+    FString ExcavationLayout() const;
+    TConstArrayView<FCLTerrainPage> LastTerrainChange() const;
+    bool RestoreTerrainPage(const FCLTerrainPage& Page);
+    bool FinishTerrainRestore(int32 Count);
     int32 GetExcavationRegionCount() const;
     bool IsTerrainEditPending() const { return PendingTerrainEdits > 0; }
     UFUNCTION(BlueprintPure, Category="Landform|Editing")
