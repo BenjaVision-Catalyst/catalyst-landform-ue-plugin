@@ -13,6 +13,16 @@ class OverlayTests(unittest.TestCase):
   version=self.engine/'Engine/Build/Build.version';version.parent.mkdir(parents=True);shutil.copyfile(engine_source.parents[2]/'Build/Build.version',version)
   for name in overlay.QUALIFIED:shutil.copyfile(engine_source/name,self.source/name)
   (self.source/'Other.ush').write_text('// untouched engine fixture\n')
+ def test_projection_runs_for_both_59_culling_classes(self):
+  data=(self.source/overlay.CLUSTER).read_bytes()
+  if overlay.digest(data)!=overlay.UE59[overlay.CLUSTER]:self.skipTest('Requires Unreal 5.9')
+  text=overlay.patched(overlay.CLUSTER,data).decode().replace('\r\n','\n')
+  call='\tCLNaniteProjectNode(PrimitiveData, InstanceData, Bounds);\n'
+  self.assertEqual(text.count(call),1)
+  self.assertIn('#endif // NANITE_CULLING_COMPLEX\n'+call+'}',text)
+  # The only additions to this shader are our include and projection.
+  original=text.replace(call,'').replace('#include "/Plugin/CatalystLandform/Private/CLNaniteProjection.ush"\n\n','')
+  self.assertEqual(original,data.decode().replace('\r\n','\n'))
  def test_isolated_idempotent(self):
   before={p.name:p.read_bytes() for p in self.source.iterdir()}
   a=overlay.stage(self.project,self.engine);b=overlay.stage(self.project,self.engine)

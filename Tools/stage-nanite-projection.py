@@ -35,9 +35,18 @@ def patched(name,data):
         anchor='#define NANITE_DEPTH_BUCKETING\tNANITE_EXTENDED_VISIBLE_CLUSTERS'
         assert s.count(anchor)==1
         s=s.replace(anchor,'#include "/Plugin/CatalystLandform/Private/CLNaniteProjection.ush"\n\n'+anchor)
-        anchor='#if SUPPORT_FIRST_PERSON_RENDERING'
-        assert s.count(anchor)==1
-        s=s.replace(anchor,'\tCLNaniteProjectNode(PrimitiveData, InstanceData, Bounds);\n\n'+anchor)
+        project='\tCLNaniteProjectNode(PrimitiveData, InstanceData, Bounds);'
+        # UE 5.9 compiles two culling kernels. Stationary instances can
+        # move to the simple kernel without changing their projection.
+        # Both must project the bounds used by node and cluster tests.
+        end='#endif // NANITE_CULLING_COMPLEX\n}'
+        if digest(data)==UE59[CLUSTER]:
+            assert s.count(end)==1
+            s=s.replace(end,'#endif // NANITE_CULLING_COMPLEX\n'+project+'\n}')
+        else:
+            anchor='#if SUPPORT_FIRST_PERSON_RENDERING'
+            assert s.count(anchor)==1
+            s=s.replace(anchor,project+'\n\n'+anchor)
     elif name==INSTANCE:
         anchor='\t\tconst float3 LocalBoundsCenter = InstanceData.LocalBoundsCenter;\n\t\tconst float3 LocalBoundsExtent = InstanceData.LocalBoundsExtent;'
         assert s.count(anchor)==1
