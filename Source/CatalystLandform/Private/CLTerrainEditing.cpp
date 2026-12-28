@@ -105,7 +105,7 @@ struct FCLTerrainEditState
     double Step = 0.;
 
     void Subtract(const FVector& Center, const FVector& Half, const FQuat& Rotation,
-        TConstArrayView<FPlane> WorkPlanes = {})
+        const TFunction<double(FVector)>& WorkDistance = {})
     {
         // Union in removal space. Keep a positive band around the shape
         // so interpolation at the outside edge sees a continuous distance.
@@ -126,8 +126,7 @@ struct FCLTerrainEditState
                 double Distance = BoxDistance(Rotation.UnrotateVector(P - Center), Half);
                 // Intersect this brush before union with earlier removals. The
                 // overlap allowance for adjoining boxes must stop here too.
-                for (const FPlane& Plane : WorkPlanes)
-                    Distance = FMath::Max(Distance, -Plane.PlaneDot(P));
+                if (WorkDistance) Distance = FMath::Max(Distance, -WorkDistance(P));
                 if (Distance > 2. * Step) return;
                 if (!Region)
                 {
@@ -167,7 +166,7 @@ struct FCLTerrainEditState
     // attached spur must be a single sample flanked by actual cuts.
     void Clean(const FIntVector& Low, const FIntVector& Size, TArrayView<uint8> Solid,
         TArrayView<const uint8> Fresh, TArray<FIntVector>& Fragments,
-        TConstArrayView<FPlane> WorkPlanes = {})
+        const TFunction<double(FVector)>& WorkDistance = {})
     {
         const int32 Plane = Size.X * Size.Y;
         const int32 Stride[] = {1, -1, Size.X, -Size.X, Plane, -Plane};
@@ -250,7 +249,7 @@ struct FCLTerrainEditState
         const double Spacing = Step * FRegionShape::Divisions;
         for (const FIntVector& P : Fragments)
         {
-            Subtract(FVector(P) * Spacing, FVector(.55 * Spacing), FQuat::Identity, WorkPlanes);
+            Subtract(FVector(P) * Spacing, FVector(.55 * Spacing), FQuat::Identity, WorkDistance);
         }
     }
 
@@ -335,7 +334,7 @@ struct FCLTerrainEditState
 
     void Apply(const FVector& Center, const FVector& Half, const FQuat& Rotation,
         const FTransform& Native, const FVoxelState& State, TArray<FIntVector>& Fragments,
-        TConstArrayView<FPlane> WorkPlanes)
+        const TFunction<double(FVector)>& WorkDistance)
     {
         const double Spacing = Step * FRegionShape::Divisions;
         const FVector Radius = Rotation.GetAxisX().GetAbs() * Half.X + Rotation.GetAxisY().GetAbs() * Half.Y
@@ -347,7 +346,7 @@ struct FCLTerrainEditState
         TArray<uint8> Fresh;
         Fresh.Reserve(Count);
         VisitBox(Low, High, [&](const FIntVector& P) { Fresh.Add(!Removed(P)); });
-        Subtract(Center, Half, Rotation, WorkPlanes);
+        Subtract(Center, Half, Rotation, WorkDistance);
         if (Dirty.IsEmpty()) return;
 
         FVoxelDoubleVectorBuffer Points;
@@ -382,7 +381,7 @@ struct FCLTerrainEditState
             Solid.Add(Value <= 0.f && !Removed(P));
             Fresh[I] &= Value <= 0.f;
         }
-        Clean(Low, Size, Solid, Fresh, Fragments, WorkPlanes);
+        Clean(Low, Size, Solid, Fresh, Fragments, WorkDistance);
     }
 
     void Publish(ACLPlanet& Planet)
@@ -501,7 +500,7 @@ int32 ACLPlanet::GetExcavationRegionCount() const
 }
 
 bool ACLPlanet::RemoveTerrainBox(const FVector& CenterMeters, const FVector& SizeMeters, const FQuat& Rotation,
-    FCLTerrainRecovery* Recovery, FIntPoint Columns, TConstArrayView<FPlane> WorkPlanes)
+    FCLTerrainRecovery* Recovery, FIntPoint Columns, const FCLTerrainClip* Clip)
 {
     if (Recovery) *Recovery = {};
     if (!IsInGameThread() || !GetWorld() || !GetWorld()->IsGameWorld() || (GetNetMode() == NM_Client && Recovery)
@@ -524,16 +523,15 @@ bool ACLPlanet::RemoveTerrainBox(const FVector& CenterMeters, const FVector& Siz
     if (!State) return false;
     const FVector Center = Frame.BodyToNativeCentimeters(CenterMeters);
     const FQuat Orientation = Frame.BodyFromLocal.Inverse() * Rotation;
-    TArray<FPlane, TInlineAllocator<4>> NativePlanes;
-    for (const FPlane& Plane : WorkPlanes)
+    TFunction<double(FVector)> NativeDistance;
+    if (Clip)
     {
-        const FVector N = Plane.GetNormal();
-        if (!N.IsNormalized() || !FMath::IsFinite(Plane.W)) return false;
-        const double Side = Plane.PlaneDot(CenterMeters * 100.);
-        const double Radius = Rotation.UnrotateVector(N).GetAbs().Dot(SizeMeters * 50.);
-        if (Side + Radius <= 0.) return false;
-        const FVector Local = Frame.BodyFromLocal.UnrotateVector(N);
-        NativePlanes.Emplace(Center - Side * Local, Local);
+        if (!Clip->Distance || !Clip->BoxRange
+            || Clip->BoxRange(CenterMeters*100., Rotation, SizeMeters*50.).Y <= 0.) return false;
+        NativeDistance = [Clip,Frame](FVector P)
+        {
+            return Clip->Distance(Frame.NativeToBodyMeters(P)*100.);
+        };
     }
     const double Step = double(VoxelSize) / FRegionShape::Divisions;
     // Bound the local inspection allocation and integer coordinates before
@@ -562,18 +560,15 @@ bool ACLPlanet::RemoveTerrainBox(const FVector& CenterMeters, const FVector& Siz
     }
     // A thin protected wedge may be smaller than the sampling pitch.
     // Qualify whole-cell recovery analytically, independently of that pitch.
-    if (!WorkPlanes.IsEmpty())
+    if (Recovery && Clip)
     {
         const FVector Half = SizeMeters * 50. / FVector(Columns.X, Columns.Y, 1.);
         Measured.Materials.RemoveAll([&](const FCLRecoveredMaterial& Part)
         {
-            for (const FPlane& Plane : WorkPlanes)
-                if (Plane.PlaneDot(Part.CellCenterMeters * 100.) + 1.e-6
-                    < Rotation.UnrotateVector(Plane.GetNormal()).GetAbs().Dot(Half)) return true;
-            return false;
+            return Clip->BoxRange(Part.CellCenterMeters*100.,Rotation,Half).X < -1.e-6;
         });
     }
-    Edits.Apply(Center, SizeMeters * 50. + FVector(Step), Orientation, Native, *State, Fragments, NativePlanes);
+    Edits.Apply(Center, SizeMeters * 50. + FVector(Step), Orientation, Native, *State, Fragments, NativeDistance);
     if (Edits.Dirty.IsEmpty()) return true;
     ++Edits.EditCount;
     Edits.Publish(*this);
@@ -613,15 +608,36 @@ bool FCLGradeCutTest::RunTest(const FString&)
     FCLTerrainEditState Edits;
     Edits.Step = 12.5;
     const FVector N = FQuat(FVector::RightVector,FMath::DegreesToRadians(10.)).GetAxisZ();
-    const FPlane Planes[]{FPlane(FVector::ZeroVector,N)};
+    const auto Grade = [N](FVector P){ return P.Dot(N); };
     const FVector Half(112.5);
-    Edits.Subtract(FVector::ZeroVector, Half, FQuat::Identity, Planes);
+    Edits.Subtract(FVector::ZeroVector, Half, FQuat::Identity, Grade);
     TestTrue(TEXT("Uphill corner is removed"), Edits.IsExcavated(FVector(75,0,0)));
     TestFalse(TEXT("Downhill corner is preserved"), Edits.IsExcavated(FVector(-75,0,0)));
     TestFalse(TEXT("Protected rock below grade"), Edits.IsExcavated(FVector(0,0,-25)));
     Edits.Subtract(FVector(0,0,-50), FVector(25), FQuat::Identity);
-    Edits.Subtract(FVector::ZeroVector, Half, FQuat::Identity, Planes);
+    Edits.Subtract(FVector::ZeroVector, Half, FQuat::Identity, Grade);
     TestTrue(TEXT("Prior excavation stays open"), Edits.IsExcavated(FVector(0,0,-50)));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCLRoundCutTest, "Landform.Excavation.RoundStops",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FCLRoundCutTest::RunTest(const FString&)
+{
+    for (bool Sphere : {false,true})
+    for (double Side : {1., -1.})
+    {
+        FCLTerrainEditState Edits;
+        Edits.Step=12.5;
+        Edits.Subtract(FVector::ZeroVector,FVector(150.),FQuat::Identity,[=](FVector P)
+        {
+            return Side*((Sphere ? P.Length() : P.Size2D())-80.);
+        });
+        TestEqual(TEXT("Interior"),Edits.IsExcavated(FVector(25.,25.,0.)),Side<0.);
+        TestEqual(TEXT("Outside"),Edits.IsExcavated(FVector(100.,0.,0.)),Side>0.);
+        TestEqual(TEXT("Axial extent"),Edits.IsExcavated(FVector(0.,0.,100.)),Sphere==(Side>0.));
+    }
     return true;
 }
 

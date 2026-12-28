@@ -6,6 +6,15 @@
 #include "CLPlanetStamp.h"
 #include "CLPlanet.generated.h"
 
+// Caller supplies one signed distance and its extrema over a rotated box.
+// Both functions take planet body coordinates in centimetres. Positive
+// samples may be removed. Only a fully positive cell can release material.
+struct FCLTerrainClip
+{
+    TFunction<double(FVector)> Distance;
+    TFunction<FVector2D(FVector,FQuat,FVector)> BoxRange;
+};
+
 // Measured inside the requested box only. Locations and dimensions are
 // body metres. A clipped course contributes its actual physical volume.
 struct FCLRecoveredMaterial
@@ -70,7 +79,7 @@ public:
      * True means queued. Collision and the exposed material must be queried again. */
     bool RemoveTerrainBox(const FVector& CenterMeters, const FVector& SizeMeters, const FQuat& Rotation,
         FCLTerrainRecovery* Recovery = nullptr, FIntPoint Columns = FIntPoint(1, 1),
-        TConstArrayView<FPlane> WorkPlanes = {});
+        const FCLTerrainClip* Clip = nullptr);
     /** World-space boxes use half extents in cm. Read-only, never returns an edit index. */
     bool PreviewTerrainRecovery(TConstArrayView<FTransform> Boxes, FCLTerrainRecovery& Preview) const;
     int32 GetTerrainEditCount() const;
