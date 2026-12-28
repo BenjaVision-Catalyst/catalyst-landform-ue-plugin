@@ -21,6 +21,9 @@
 #include "Misc/CommandLine.h"
 #include "Misc/CoreDelegates.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#endif
 
 
 static TAutoConsoleVariable<float> CVarCLCurvature(
@@ -29,6 +32,38 @@ static TAutoConsoleVariable<float> CVarCLCurvature(
 // Qualification bypass: triangles keep their normal presentation for a same-pose voxel comparison.
 static TAutoConsoleVariable<int32> CVarCLVoxelProjection(
     TEXT("landform.VoxelProjection"), 1, TEXT("Project Nanite voxel bricks into the walking chart (0: diagnostic bypass)"));
+
+namespace
+{
+// ClearMesh leaves a registered component in the pool. The previous
+// UStaticMesh may already be garbage by the time we observe the clear.
+// Two null pointers never identify a live terrain generation.
+bool MatchesNativeMesh(const UStaticMesh* Current, const TWeakObjectPtr<UStaticMesh>& Bound)
+{
+    return IsValid(Current) && Current == Bound.Get();
+}
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCLNativeMeshLifetimeTest, "Catalyst.Landform.Presentation.NativeMeshLifetime",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FCLNativeMeshLifetimeTest::RunTest(const FString&)
+{
+    auto* First = NewObject<UStaticMesh>();
+    auto* Next = NewObject<UStaticMesh>();
+    const TWeakObjectPtr<UStaticMesh> Bound(First);
+    TestTrue(TEXT("Live generation retained"), MatchesNativeMesh(First, Bound));
+    TestFalse(TEXT("Replacement requires a new binding"), MatchesNativeMesh(Next, Bound));
+    TestFalse(TEXT("Cleared before release"), MatchesNativeMesh(nullptr, Bound));
+    First->MarkAsGarbage();
+    TestNull(TEXT("Released mesh has expired"), Bound.Get());
+    TestFalse(TEXT("Cleared after release"), MatchesNativeMesh(nullptr, Bound));
+    TestFalse(TEXT("Pending garbage cannot be presented"), MatchesNativeMesh(First, Bound));
+    TestTrue(TEXT("Reused component can bind again"), MatchesNativeMesh(Next, TWeakObjectPtr<UStaticMesh>(Next)));
+    return !HasAnyErrors();
+}
+#endif
 
 struct FCLNativePlanetPresentation::FImpl
 {
@@ -107,7 +142,7 @@ struct FCLNativePlanetPresentation::FImpl
     bool bGameplay = false;
     double BlendFrom = 1, BlendTarget = 1, BlendStarted = 0;
     int32 Mode = 1, Visible = 0, CollisionChanges = 0, Frames = 0, ReadyEvents = 0, RetireEvents = 0,
-          PeakMeshes = 0;
+          PeakMeshes = 0, ExpiredClears = 0;
     double MinCurvature = 1, MaxCurvature = 0, MaxPendingTasks = 0, CallbackCpuMs = 0;
     FString LifecycleError;
     TArray<double> CpuMs;
@@ -124,7 +159,7 @@ struct FCLNativePlanetPresentation::FImpl
     {
         TRACE_CPUPROFILER_EVENT_SCOPE(CLProjection_Restore);
         auto *C = M.Component.Get();
-        if (!C || !C->IsRegistered() || C->GetStaticMesh() != M.Mesh.Get())
+        if (!C || !C->IsRegistered() || !MatchesNativeMesh(C->GetStaticMesh(), M.Mesh))
             return;
         C->SetHiddenInGame(M.bHidden);
         C->ShadowCacheInvalidationBehavior = M.ShadowBehavior;
@@ -315,7 +350,7 @@ struct FCLNativePlanetPresentation::FImpl
     bool Bind(UVoxelNaniteComponent &C, FString &Error)
     {
         TRACE_CPUPROFILER_EVENT_SCOPE(CLProjection_Bind);
-        if (!C.IsRegistered() || !C.GetStaticMesh())
+        if (!C.IsRegistered() || !IsValid(C.GetStaticMesh()))
         {
             Error = TEXT("Native ready event has no registered mesh");
             return false;
@@ -573,10 +608,17 @@ struct FCLNativePlanetPresentation::FImpl
         for (int32 K=Meshes.Num()-1; K>=0; --K)
         {
             auto* C=Meshes[K].Component.Get();
-            if (!C || !C->IsRegistered() || C->GetStaticMesh()!=Meshes[K].Mesh.Get())
+            if (!C || !C->IsRegistered() || !MatchesNativeMesh(C->GetStaticMesh(), Meshes[K].Mesh))
             {
                 if (C)
                 {
+                    if (C->IsRegistered() && !C->GetStaticMesh() && !Meshes[K].Mesh.IsValid())
+                    {
+                        if (++ExpiredClears == 1)
+                            UE_LOG(LogTemp, Display, TEXT("Landform retired pooled component after mesh expiry: %s slots=%d->%d overrides=%d->%d"),
+                                *C->GetName(), Meshes[K].SourceMaterialSlots, C->GetNumMaterials(),
+                                Meshes[K].Materials.Num(), C->OverrideMaterials.Num());
+                    }
                     C->SetHiddenInGame(Meshes[K].bHidden);
                     C->SetBoundsScale(Meshes[K].BoundsScale);
                     C->ResetCustomPrimitiveData();
@@ -586,7 +628,7 @@ struct FCLNativePlanetPresentation::FImpl
             }
         }
         for (auto* C:Components)
-            if (C->IsRegistered() && C->GetStaticMesh())
+            if (C->IsRegistered() && IsValid(C->GetStaticMesh()))
             {
                 if (!Index.Contains(C->GetUniqueID()))
                 { if(!Bind(*C,Error)) return false; ++ReadyEvents; }
@@ -703,7 +745,7 @@ TUniquePtr<FCLNativePlanetPresentation> FCLNativePlanetPresentation::TryCreate(
     TInlineComponentArray<UVoxelNaniteComponent *, 512> Components;
     Planet.GetComponents(Components);
     for (auto *C : Components)
-        if (C->IsRegistered() && C->GetStaticMesh())
+        if (C->IsRegistered() && IsValid(C->GetStaticMesh()))
             if (!I.Bind(*C, Error))
                 return nullptr;
     if (I.Meshes.IsEmpty() && !I.bRequireTerrainForScenery)
@@ -950,7 +992,9 @@ bool FCLNativePlanetPresentation::Tick(const FVector &InAnchor, double Elapsed, 
             if (!Comp || Comp->GetNumMaterials() != Bound.SourceMaterialSlots ||
                 Comp->OverrideMaterials.Num() != Bound.Materials.Num())
             {
-                Error = TEXT("Native material slot count changed outside lifecycle");
+                Error = FString::Printf(TEXT("Native material slot count changed outside lifecycle: %s slots=%d->%d overrides=%d->%d"),
+                    *GetNameSafe(Comp), Bound.SourceMaterialSlots, Comp ? Comp->GetNumMaterials() : -1,
+                    Bound.Materials.Num(), Comp ? Comp->OverrideMaterials.Num() : -1);
                 I.bContractValid = false;
                 return false;
             }
@@ -1067,6 +1111,7 @@ void FCLNativePlanetPresentation::WriteReport(FJsonObject &Report) const
     O->SetNumberField(TEXT("originOffsetEvents"), I.OriginOffsetEvents);
     O->SetNumberField(TEXT("originTransformPublications"), I.OriginTransformPublications);
     O->SetBoolField(TEXT("nativeMaterialsPreserved"), I.bNativeMaterials && I.bContractValid);
+    O->SetNumberField(TEXT("expiredClears"), I.ExpiredClears);
     O->SetBoolField(TEXT("nativeMaterialControl"), I.bNativeControl);
     O->SetNumberField(TEXT("presentationMaterialSlotOverrides"), I.MaterialOverrides);
     O->SetNumberField(TEXT("boundsMode"), I.Mode);
