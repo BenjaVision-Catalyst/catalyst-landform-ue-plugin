@@ -14,6 +14,10 @@ public:
      * bound needed to draw the entire tile across the chart edge. */
     static bool TryGetTerrainArc(const FBox& BodyBounds, const FVector& Anchor, double MinRadius,
         double MaxRadius, double ChartCosine, double& OutMaxArc);
+    /** Bound on movement from the canonical surface anywhere in a radial/angular interval. */
+    static double MaxOffsetCm(double Radius, double MinRadius, double MaxRadius, double Arc, double Curvature);
+    /** Packet 9150. History and culling-only changes leave the current shadow in place. */
+    static bool ShapeChanged(TConstArrayView<float> Before, TConstArrayView<float> After);
     FVector ProjectRigidPosition(const FVector& Canonical) const;
     FTransform ProjectRigidTransform(const FTransform& Canonical) const;
     const FQuat& GetRotation() const { return Rotation; }

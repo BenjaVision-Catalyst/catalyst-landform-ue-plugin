@@ -63,6 +63,54 @@ bool FCLNativeMeshLifetimeTest::RunTest(const FString&)
     TestTrue(TEXT("Reused component can bind again"), MatchesNativeMesh(Next, TWeakObjectPtr<UStaticMesh>(Next)));
     return !HasAnyErrors();
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCLTerrainShadowTest, "Catalyst.Landform.Presentation.AnchoredShadowBounds",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FCLTerrainShadowTest::RunTest(const FString&)
+{
+    float Before[32]{}, After[32]{};
+    Before[11] = After[11] = 9150.f;
+    for (int32 I : {4, 5, 6, 7, 9, 20, 24})
+        After[I] = 1.f;
+    TestFalse(TEXT("Motion history alone keeps cached shadows"), FCLProjectionChunk::ShapeChanged(Before, After));
+    for (int32 I : {0, 1, 2, 3, 8, 12, 16, 28})
+    {
+        After[I] = 1.f;
+        TestTrue(TEXT("Current geometry changes invalidate shadows"), FCLProjectionChunk::ShapeChanged(Before, After));
+        After[I] = 0.f;
+    }
+    TestTrue(TEXT("New binding invalidates shadows"), FCLProjectionChunk::ShapeChanged({}, After));
+    FCLPlanetProjectionSettings S;
+    S.Center = FVector(3000., -11000., 12000.);
+    S.ReferenceRadiusCm = 136100.;
+    S.MaxArcRadians = FMath::DegreesToRadians(89.);
+    S.MinAltitudeCm = -65000.;
+    S.MaxAltitudeCm = 65000.;
+    S.AnchorDirection = FVector::UpVector;
+    for (double Curvature : {0., .15, .7, 1.})
+    {
+        S.Curvature = Curvature;
+        FCLPlanetProjection Chart;
+        if (!TestTrue(TEXT("Valid chart"), FCLPlanetProjection::TryCreate(S, Chart))) return false;
+        for (double Arc : {.01, .2, 1., S.MaxArcRadians})
+        {
+            const double Limit = FCLProjectionChunk::MaxOffsetCm(S.ReferenceRadiusCm,
+                S.ReferenceRadiusCm - 60000., S.ReferenceRadiusCm + 55000., Arc, Curvature);
+            for (int32 I = 0; I <= 32; ++I)
+            for (double H : {-60000., -5., 0., 450., 55000.})
+            {
+                const double Angle = Arc * I / 32.;
+                const FVector Source = S.Center + (S.ReferenceRadiusCm + H) *
+                    FVector(FMath::Sin(Angle), 0., FMath::Cos(Angle));
+                FVector Target;
+                TestTrue(TEXT("Interior and horizon displacement bounded"), Chart.TryProjectPosition(Source, Target)
+                    && FVector::Distance(Source, Target) <= Limit + .00001);
+            }
+        }
+    }
+    return !HasAnyErrors();
+}
 #endif
 
 struct FCLNativePlanetPresentation::FImpl
@@ -84,7 +132,7 @@ struct FCLNativePlanetPresentation::FImpl
         FBox LocalBox{ForceInit};
         FBox WorldBox{ForceInit};
         FBox BodyBox{ForceInit};
-        double MinRadius=0.,MaxRadius=0.;
+        double MinRadius=0.,MaxRadius=0.,MinExtent=0.;
         bool bAtChartEdge=false;
     };
     struct FCVar
@@ -117,6 +165,7 @@ struct FCLNativePlanetPresentation::FImpl
     uint64 TerrainCoverageRevision=0;
     bool bRequireTerrainForScenery=false;
     bool bKeepTerrainAtChartEdge=false;
+    bool bProjectionOnlyTerrainMotion=false;
     TWeakObjectPtr<ACLPlanet> Planet;
     TStrongObjectPtr<UMaterialInterface> Material;
     TArray<FMesh> Meshes;
@@ -155,6 +204,13 @@ struct FCLNativePlanetPresentation::FImpl
             Var->Set(Value, ECVF_SetByCode);
         }
     }
+    static void SetShadowPolicy(UPrimitiveComponent& C, EShadowCacheInvalidationBehavior Policy)
+    {
+        if (C.ShadowCacheInvalidationBehavior == Policy) return;
+        C.ShadowCacheInvalidationBehavior = Policy;
+        C.MarkRenderStateDirty();
+    }
+
     static void Restore(FMesh &M, bool bRestoreMaterials = true)
     {
         TRACE_CPUPROFILER_EVENT_SCOPE(CLProjection_Restore);
@@ -162,7 +218,7 @@ struct FCLNativePlanetPresentation::FImpl
         if (!C || !C->IsRegistered() || !MatchesNativeMesh(C->GetStaticMesh(), M.Mesh))
             return;
         C->SetHiddenInGame(M.bHidden);
-        C->ShadowCacheInvalidationBehavior = M.ShadowBehavior;
+        SetShadowPolicy(*C, M.ShadowBehavior);
         C->SetWorldPositionOffsetDisableDistance(M.WpoDistance);
         C->SetBoundsScale(M.BoundsScale);
         C->ResetCustomPrimitiveData();
@@ -207,6 +263,20 @@ struct FCLNativePlanetPresentation::FImpl
         return bKeepTerrainAtChartEdge && FCLProjectionChunk::TryGetTerrainArc(
             M.BodyBox,Anchor,M.MinRadius,M.MaxRadius,FMath::Cos(MaxArcRadians),MaxArc);
     }
+    // A cone narrower than a hemisphere is convex. If all eight corners
+    // lie in it, its largest corner angle also bounds every interior point.
+    // For tiles straddling the horizon use the full box's angular bound.
+    double TileAngle(const FMesh& M, const FVector& Anchor, double Curvature) const
+    {
+        if (Curvature == 1.) return 0.;
+        double MinDot = 1.;
+        for (const FVector& Corner : M.Corners)
+            MinDot = FMath::Min(MinDot, Corner | Anchor);
+        if (MinDot > 0.) return FMath::Acos(MinDot);
+        double Arc;
+        return TerrainOverlapsChart(M, Anchor, Arc) ? Arc : MaxArcRadians;
+    }
+
     void Present(FMesh &M)
     {
         auto *C = M.Component.Get();
@@ -229,10 +299,28 @@ struct FCLNativePlanetPresentation::FImpl
             const auto Previous = bHistory ? PreviousAnchor : CurrentAnchor;
             const double OldC = bHistory ? PreviousCurvature : CurrentCurvature;
             double PreviousTileArc=MaxArcRadians;
-            if(bHistory && bKeepTerrainAtChartEdge)
+            if (bProjectionOnlyTerrainMotion)
+            {
+                TileArc = TileAngle(M, CurrentAnchor, CurrentCurvature);
+                PreviousTileArc = bHistory ? TileAngle(M, Previous, OldC) : TileArc;
+                if (M.MinExtent > 0.)
+                {
+                    const double Offset = FMath::Max(
+                        FCLProjectionChunk::MaxOffsetCm(Radius, M.MinRadius, M.MaxRadius, TileArc, CurrentCurvature),
+                        FCLProjectionChunk::MaxOffsetCm(Radius, M.MinRadius, M.MaxRadius, PreviousTileArc, OldC));
+                    // Keep the canonical origin. Grow before submission and
+                    // shrink with hysteresis, retaining a 2 m numerical apron.
+                    const double Required = M.BoundsScale + (Offset + 200.) / M.MinExtent;
+                    if (Required > C->BoundsScale || Required < .75 * C->BoundsScale)
+                        C->SetBoundsScale(float(Required * 1.05));
+                }
+            }
+            else if (bHistory && bKeepTerrainAtChartEdge)
                 TerrainOverlapsChart(M,Previous,PreviousTileArc);
-            const double Ratio= M.bAtChartEdge ? TerrainArcRatio(CurrentCurvature,TileArc) : CurrentRatio;
-            const double OldRatio=bHistory ? FMath::Max(PreviousRatio,TerrainArcRatio(OldC,PreviousTileArc)) : Ratio;
+            const double Ratio = (bProjectionOnlyTerrainMotion || M.bAtChartEdge)
+                ? TerrainArcRatio(CurrentCurvature,TileArc) : CurrentRatio;
+            const double OldRatio = bProjectionOnlyTerrainMotion ? TerrainArcRatio(OldC,PreviousTileArc)
+                : bHistory ? FMath::Max(PreviousRatio,TerrainArcRatio(OldC,PreviousTileArc)) : Ratio;
             const double L =
                 FMath::Max(
                     1., FMath::Max((CurrentCurvature + (1 - CurrentCurvature) * M.RadiusRatio) * Ratio,
@@ -274,6 +362,13 @@ struct FCLNativePlanetPresentation::FImpl
                                         OLo.Z,
                                         0,
                                         float(CVarCLVoxelProjection.GetValueOnGameThread()!=0),0,0,0};
+                if (bProjectionOnlyTerrainMotion)
+                {
+                    // VSM tracks transform changes, not a GPU-only chart packet.
+                    // Ignore previous-frame history when comparing the shape.
+                    if (FCLProjectionChunk::ShapeChanged(C->GetCustomPrimitiveData().Data, MakeArrayView(Data)))
+                        C->MarkRenderTransformDirty();
+                }
                 C->SetCustomPrimitiveDataFloatArray(0, MakeArrayView(Data));
                 M.bWasShown = bShown;
                 return;
@@ -422,7 +517,9 @@ struct FCLNativePlanetPresentation::FImpl
         const double MinExtent = C.GetStaticMesh()->GetBoundingBox().GetExtent().GetMin() * Scale.GetMin();
         // Public UE bounds scale supplies the coarse scene-culling envelope. The
         // versioned shader overlay retains tight projected Nanite node bounds.
-        C.SetBoundsScale(M.BoundsScale + Radius * 4 / FMath::Max(1., MinExtent));
+        M.MinExtent = MinExtent;
+        if (!bProjectionOnlyTerrainMotion || MinExtent <= 0.)
+            C.SetBoundsScale(M.BoundsScale + Radius * 4 / FMath::Max(1., MinExtent));
         const FVector Center =
             (bFramed || bWorldAnchored) && Planet.IsValid() ? Planet->BodyCenterWorld() : FVector::ZeroVector;
         const double MinRadius = FVector::Distance(Box.GetClosestPointTo(Center), Center);
@@ -440,7 +537,8 @@ struct FCLNativePlanetPresentation::FImpl
         M.MinRadius = MinRadius;
         M.MaxRadius = MaxRadius;
         M.RadiusRatio = M.bHeightValid ? Radius / MinRadius : 1;
-        C.ShadowCacheInvalidationBehavior = EShadowCacheInvalidationBehavior::Always;
+        SetShadowPolicy(C, bProjectionOnlyTerrainMotion
+            ? EShadowCacheInvalidationBehavior::Rigid : EShadowCacheInvalidationBehavior::Always);
         C.SetWorldPositionOffsetDisableDistance(0);
         if (!bNativeMaterials)
         {
@@ -620,6 +718,8 @@ struct FCLNativePlanetPresentation::FImpl
                                 Meshes[K].Materials.Num(), C->OverrideMaterials.Num());
                     }
                     C->SetHiddenInGame(Meshes[K].bHidden);
+                    SetShadowPolicy(*C, Meshes[K].ShadowBehavior);
+                    C->SetWorldPositionOffsetDisableDistance(Meshes[K].WpoDistance);
                     C->SetBoundsScale(Meshes[K].BoundsScale);
                     C->ResetCustomPrimitiveData();
                     if (!Meshes[K].Data.IsEmpty()) C->SetCustomPrimitiveDataFloatArray(0,Meshes[K].Data);
@@ -692,6 +792,7 @@ TUniquePtr<FCLNativePlanetPresentation> FCLNativePlanetPresentation::TryCreate(
     auto Result = TUniquePtr<FCLNativePlanetPresentation>(new FCLNativePlanetPresentation());
     auto &I = *Result->Impl;
     I.bWorldAnchored = Options.bWorldAnchored;
+    I.bProjectionOnlyTerrainMotion = Options.bWorldAnchored && Options.bProjectionOnlyTerrainMotion;
     I.bConsoleCurvature = Options.bConsoleCurvature;
     I.RequestedCurvature = Options.InitialCurvature;
     I.MaxArcRadians = Options.MaxArcRadians;

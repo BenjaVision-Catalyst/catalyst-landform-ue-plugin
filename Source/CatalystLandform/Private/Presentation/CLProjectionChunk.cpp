@@ -8,6 +8,27 @@ double Sinc(double X)
     return FMath::Sin(X) / X;
 }
 }
+bool FCLProjectionChunk::ShapeChanged(TConstArrayView<float> Before, TConstArrayView<float> After)
+{
+    if (Before.Num() != 32 || After.Num() != 32 || Before[11] != 9150.f || After[11] != 9150.f)
+        return true;
+    // Current anchor/curvature, reference radius, split origin and voxel mode.
+    return FMemory::Memcmp(Before.GetData(), After.GetData(), 4 * sizeof(float)) ||
+        Before[8] != After[8] || Before[28] != After[28] ||
+        FMemory::Memcmp(Before.GetData()+12, After.GetData()+12, 8 * sizeof(float));
+}
+
+double FCLProjectionChunk::MaxOffsetCm(double Radius, double MinRadius, double MaxRadius,
+    double Arc, double Curvature)
+{
+    // At fixed r = R + h the natural and projected meridians coincide at
+    // angle zero. Their derivatives at t are r T(t) and (R + c h) T(c t).
+    // Since the unit tangent turns by (1-c)t, integrate the bound
+    // (1-c)(|h| + r t) over the whole arc, including the tile interior.
+    const double Height = FMath::Max(FMath::Abs(MaxRadius - Radius), FMath::Abs(MinRadius - Radius));
+    return (1. - Curvature) * Arc * (Height + .5 * MaxRadius * Arc);
+}
+
 bool FCLProjectionChunk::TryGetTerrainArc(const FBox& BodyBounds, const FVector& Anchor, double MinRadius,
     double MaxRadius, double ChartCosine, double& OutMaxArc)
 {

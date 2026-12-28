@@ -14,6 +14,8 @@ struct FCLNanitePresentationOptions
     bool bGameplay = false, bNativeMaterials = false, bNativeControl = false, bSweep = false, bFixed = false;
     bool bRequireTerrainForScenery = false;
     bool bKeepTerrainAtChartEdge = false;
+    /** Only for anchored terrain whose sole vertex motion comes from this chart. */
+    bool bProjectionOnlyTerrainMotion = false;
     double InitialCurvature = 1;
     double MaxArcRadians = UE_PI / 3;
     double MinRadiusRatio = .6, MaxRadiusRatio = 1.3;
