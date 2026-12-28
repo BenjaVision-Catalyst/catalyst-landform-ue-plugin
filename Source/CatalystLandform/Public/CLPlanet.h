@@ -66,9 +66,11 @@ class CATALYSTLANDFORM_API ACLPlanet : public AVoxelWorld
 public:
     ACLPlanet();
     /** Runtime subtraction. Clients replay geometry only. Only the authority may request recovery. The box is in body metres, with full edge lengths.
+     * Optional planes use body centimetres. Only their positive half spaces may be excavated.
      * True means queued. Collision and the exposed material must be queried again. */
     bool RemoveTerrainBox(const FVector& CenterMeters, const FVector& SizeMeters, const FQuat& Rotation,
-        FCLTerrainRecovery* Recovery = nullptr, FIntPoint Columns = FIntPoint(1, 1));
+        FCLTerrainRecovery* Recovery = nullptr, FIntPoint Columns = FIntPoint(1, 1),
+        TConstArrayView<FPlane> WorkPlanes = {});
     /** World-space boxes use half extents in cm. Read-only, never returns an edit index. */
     bool PreviewTerrainRecovery(TConstArrayView<FTransform> Boxes, FCLTerrainRecovery& Preview) const;
     int32 GetTerrainEditCount() const;
