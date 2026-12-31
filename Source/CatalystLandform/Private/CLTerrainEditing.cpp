@@ -97,6 +97,7 @@ double BoxDistance(const FVector& P, const FVector& Half)
 // into VPP, so readers of a previous state never observe writes to it.
 struct FCLTerrainEditState
 {
+    const FCLTerrainEditState* Baseline = nullptr;
     int32 EditCount = 0;
     TArray<FCLTerrainPage> Changes;
     TMap<FIntVector4, int32> PageSlots;
@@ -119,6 +120,9 @@ struct FCLTerrainEditState
             const FIntVector Min = (Low - Origin).ComponentMax(FIntVector::ZeroValue);
             const FIntVector Max = (High - Origin).ComponentMin(FIntVector(FRegionShape::Width));
             FCLEditRegion* Region = Regions.Find(Key);
+            if (!Region && Baseline)
+                if (const auto* PreviousRegion = Baseline->Regions.Find(Key))
+                    Region = &Regions.Add(Key, *PreviousRegion);
             bool bChanged = false;
             VisitBox(Min, Max, [&](const FIntVector& I)
             {
@@ -156,6 +160,7 @@ struct FCLTerrainEditState
         const FIntVector P = Cell * FRegionShape::Divisions;
         const FIntVector Key = TileOf(P);
         const FCLEditRegion* Region = Regions.Find(Key);
+        if (!Region && Baseline) Region = Baseline->Regions.Find(Key);
         if (!Region) return false;
         const FIntVector I = P - Key * FRegionShape::Width;
         return Region->Shape.Field[FRegionShape::Index(I.X, I.Y, I.Z)] < 0;
@@ -259,6 +264,7 @@ struct FCLTerrainEditState
     {
         const FIntVector Key = TileOf(FloorPoint(Position / Step));
         const FCLEditRegion* Region = Regions.Find(Key);
+        if (!Region && Baseline) Region = Baseline->Regions.Find(Key);
         return Region && Region->Shape.Distance(Position - FVector(Key) * (Step * FRegionShape::Width)) <= 0.f;
     }
 
@@ -471,6 +477,13 @@ bool ACLPlanet::RestoreTerrainPage(const FCLTerrainPage& Page)
     return true;
 }
 
+void ACLPlanet::DiscardUnpublishedTerrainRestore()
+{
+    check(IsInGameThread());
+    if (TerrainEdits && !TerrainEdits->EditCount && !TerrainEdits->Dirty.IsEmpty())
+        TerrainEdits.Reset();
+}
+
 bool ACLPlanet::FinishTerrainRestore(int32 Count)
 {
     if (!IsInGameThread() || Count <= 0 || !TerrainEdits || TerrainEdits->EditCount
@@ -500,8 +513,9 @@ int32 ACLPlanet::GetExcavationRegionCount() const
 }
 
 bool ACLPlanet::RemoveTerrainBox(const FVector& CenterMeters, const FVector& SizeMeters, const FQuat& Rotation,
-    FCLTerrainRecovery* Recovery, FIntPoint Columns, const FCLTerrainClip* Clip)
+    FCLTerrainRecovery* Recovery, FIntPoint Columns, const FCLTerrainClip* Clip, FCLTerrainPreparation* Preparation)
 {
+    if (Preparation) *Preparation = {};
     if (Recovery) *Recovery = {};
     if (!IsInGameThread() || !GetWorld() || !GetWorld()->IsGameWorld() || (GetNetMode() == NM_Client && Recovery)
         || !IsRuntimeCreated() || !IsVoxelWorldReady()
@@ -538,8 +552,10 @@ bool ACLPlanet::RemoveTerrainBox(const FVector& CenterMeters, const FVector& Siz
     // accepting an edit. Preserve the original request for chronological replay.
     if (SizeMeters.GetMax() * 100. > 32. * VoxelSize || Center.GetAbsMax() / Step > MAX_int32 - 1024.) return false;
     if (!TerrainEdits) TerrainEdits = MakeShared<FCLTerrainEditState>();
-    auto& Edits = *TerrainEdits;
-    if (Edits.Step && Edits.Step != Step) return false;
+    FCLTerrainEditState Staged;
+    Staged.Baseline = TerrainEdits.Get();
+    auto& Edits = Preparation ? Staged : *TerrainEdits;
+    if (TerrainEdits->Step && TerrainEdits->Step != Step) return false;
     Edits.Step = Step;
     TArray<FIntVector> Fragments;
     Edits.Changes.Reset();
@@ -570,13 +586,31 @@ bool ACLPlanet::RemoveTerrainBox(const FVector& CenterMeters, const FVector& Siz
     }
     Edits.Apply(Center, SizeMeters * 50. + FVector(Step), Orientation, Native, *State, Fragments, NativeDistance);
     if (Edits.Dirty.IsEmpty()) return true;
-    ++Edits.EditCount;
-    Edits.Publish(*this);
     if (Recovery)
     {
-        Measured.EditIndex = Edits.EditCount;
+        Measured.EditIndex = TerrainEdits->EditCount + 1;
         *Recovery = MoveTemp(Measured);
     }
+    if (!Preparation) return PublishTerrainChange(Start);
+    Preparation->Pages = MoveTemp(Staged.Changes);
+    Preparation->Commit = [Weak = TWeakObjectPtr<ACLPlanet>(this), Base = TerrainEdits,
+        Index = TerrainEdits->EditCount, Pending = MoveTemp(Staged)]() mutable
+    {
+        if (!IsInGameThread() || !Weak.IsValid() || Weak->TerrainEdits != Base || Base->EditCount != Index)
+            return false;
+        Base->Step = Pending.Step;
+        Base->Dirty = MoveTemp(Pending.Dirty);
+        for (const auto& Key : Base->Dirty)
+            Base->Regions.Add(Key, MoveTemp(Pending.Regions.FindChecked(Key)));
+        return Weak->PublishTerrainChange(FPlatformTime::Seconds());
+    };
+    return true;
+}
+
+bool ACLPlanet::PublishTerrainChange(double Start)
+{
+    ++TerrainEdits->EditCount;
+    TerrainEdits->Publish(*this);
     // Publication normally waits for every generating PCG component in the world.
     // Let this local collision and mesh change publish independently of scenery.
     if (PendingTerrainEdits++ == 0)

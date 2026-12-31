@@ -45,6 +45,13 @@ struct FCLTerrainPage
     TMap<int32, int32> Samples;
 };
 
+// Discarding an uncommitted edit leaves stamps and recovery unchanged.
+struct FCLTerrainPreparation
+{
+    TArray<FCLTerrainPage> Pages;
+    TFunction<bool()> Commit;
+};
+
 class FCLGroundSurfaceSampler;
 struct FCLTerrainEditState;
 class UVoxelStampComponent;
@@ -79,13 +86,14 @@ public:
      * True means queued. Collision and the exposed material must be queried again. */
     bool RemoveTerrainBox(const FVector& CenterMeters, const FVector& SizeMeters, const FQuat& Rotation,
         FCLTerrainRecovery* Recovery = nullptr, FIntPoint Columns = FIntPoint(1, 1),
-        const FCLTerrainClip* Clip = nullptr);
+        const FCLTerrainClip* Clip = nullptr, FCLTerrainPreparation* Preparation = nullptr);
     /** World-space boxes use half extents in cm. Read-only, never returns an edit index. */
     bool PreviewTerrainRecovery(TConstArrayView<FTransform> Boxes, FCLTerrainRecovery& Preview) const;
     int32 GetTerrainEditCount() const;
     FString ExcavationLayout() const;
     TConstArrayView<FCLTerrainPage> LastTerrainChange() const;
     bool RestoreTerrainPage(const FCLTerrainPage& Page);
+    void DiscardUnpublishedTerrainRestore();
     bool FinishTerrainRestore(int32 Count);
     int32 GetExcavationRegionCount() const;
     bool IsTerrainEditPending() const { return PendingTerrainEdits > 0; }
@@ -151,6 +159,7 @@ public:
     virtual void BeginPlay() override;
 
 private:
+    bool PublishTerrainChange(double Start);
     TSharedPtr<FCLTerrainEditState> TerrainEdits;
     int32 PendingTerrainEdits = 0;
     bool bRestoreTerrainWaitForPCG = false;
